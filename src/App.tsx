@@ -2,18 +2,49 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CS
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 
-// Local/GitHub build: the hosted version gets field metadata and a safe-area
-// scrim from the hosting SDK. Locally these are plain no-ops — all data is
-// stored in localStorage (see src/api.ts), so the app runs fully offline.
-const FIELDS = { saveScene:{name:{}}, resolveShareLink:{token:{}}, addReview:{author:{},text:{}}, addUser:{name:{},email:{},password:{}}, verifyUserPassword:{email:{},password:{}}, addCatalogItem:{name:{},widthFt:{},depthFt:{}} } as any;
+// Local/GitHub build: hosted SDK field metadata + safe-area scrim are no-ops;
+// all data (incl. local-prototype auth) is in localStorage — see src/api.ts.
+const FIELDS = { saveScene:{name:{}}, resolveShareLink:{token:{}}, addReview:{author:{},text:{}}, addUser:{name:{},email:{},password:{}}, verifyUserPassword:{email:{},password:{}}, addCatalogItem:{name:{},widthFt:{},depthFt:{}}, authLogin:{email:{},password:{}}, authRegister:{name:{},email:{},password:{}} } as any;
 const SafeAreaTopScrim = (_: { backgroundColor?: string }) => null;
+
+
+/* ---- Login + roles (local-prototype auth) ----
+   Accounts and sessions live in this Space's database; passwords are
+   salted PBKDF2 and role checks run in the server actions. Demo accounts
+   are public for the class demo — production auth (bcrypt/Argon2, email
+   verification, rate limiting) is future work, stated in the UI. */
+type Role = "owner" | "reviewer" | "admin";
+interface SessionUser { id: number; name: string; email: string; role: Role }
+interface StoredSession { token: string; expires_at: string; user: SessionUser }
+const ROLE_LABEL: Record<Role, string> = { owner: "Owner", reviewer: "Reviewer", admin: "Administrator" };
+const DEMO_PASSWORD = "demo1234";
+const DEMO_ACCOUNTS: { role: Role; name: string; email: string; blurb: string }[] = [
+  { role: "owner", name: "Demo Owner", email: "owner@studiosim.demo", blurb: "Create, edit, delete, share and revoke sets · shot list, call sheet, budget, export" },
+  { role: "reviewer", name: "Demo Reviewer", email: "reviewer@studiosim.demo", blurb: "View shared sets read-only · comment, approve or request changes" },
+  { role: "admin", name: "Demo Administrator", email: "admin@studiosim.demo", blurb: "Manage users and roles, gear catalog — plus all Owner capabilities" },
+];
+/* Whitelist-validate the stored session: tampered/corrupted/expired data
+   falls back to signed-out, never to a trusted role. */
+function readStoredSession(): StoredSession | null {
+  try {
+    const raw = localStorage.getItem("cbv-session");
+    if (!raw) return null;
+    const v = JSON.parse(raw) as Partial<StoredSession>;
+    const u = v.user;
+    if (typeof v.token !== "string" || v.token.length < 16) return null;
+    if (typeof v.expires_at !== "string" || new Date(v.expires_at).getTime() <= Date.now()) return null;
+    if (!u || typeof u.id !== "number" || typeof u.name !== "string" || typeof u.email !== "string") return null;
+    if (u.role !== "owner" && u.role !== "reviewer" && u.role !== "admin") return null;
+    return { token: v.token, expires_at: v.expires_at, user: { id: u.id, name: u.name, email: u.email, role: u.role } };
+  } catch { return null; }
+}
 
 /* CSV export hardening (both exporters share this): every field is quoted,
    embedded quotes are doubled, and a cell that a spreadsheet could read as a
    formula — starting with =, +, -, @, |, % (after leading whitespace), tab or
    carriage return — is neutralised with a leading single quote so Excel /
    Sheets show it as text instead of executing it. */
-const csvCell = (value: string): string => {
+export const csvCell = (value: string): string => {
   const raw = String(value ?? "");
   const trimmed = raw.replace(/^[\s\uFEFF]+/, "");
   const safe = /^[=+\-@|%]/.test(trimmed) || /^[\t\r]/.test(raw) ? `'${raw}` : raw;
@@ -1839,7 +1870,7 @@ const FR_TRACE: [string, string, string][] = [
   ["NFR-01", "Usable by a new user in under 10 minutes", "Templates, Demo Set, Help/FAQ, shortcuts panel"],
   ["NFR-02", "Responsive — laptop-first, works on phone", "Resizable panels, mobile panel tabs"],
   ["NFR-03", "Autosave every 30 seconds, recovery copy", "Browser draft + server save, restore banner"],
-  ["NFR-04", "Prototype roles + revocable share codes (no StudioSim login)", "Demo role switcher, share codes; server auth = future work"],
+  ["NFR-04", "Login + Owner/Reviewer/Admin roles, revocable share codes (local prototype)", "Login page with demo accounts, PBKDF2 + sessions, role checks in actions; production auth = future work"],
 ];
 
 const SHORTCUTS: [string, string][] = [
@@ -6363,18 +6394,18 @@ export function App() {
      "Autosaved". Cleared only by a later successful write of the same kind. */
   const [autosaveError, setAutosaveError] = useState<string | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
-  const [role, setRole] = useState<"owner" | "reviewer" | "admin">(() => {
-    /* Whitelist only: a tampered/corrupted cbv-role falls back to the demo
-       default instead of being trusted. (Demo switcher, not access
-       control — real role checks need server-side auth, future work.) */
-    try {
-      const r = localStorage.getItem("cbv-role");
-      if (r === "owner" || r === "reviewer" || r === "admin") return r;
-    } catch { /* default owner */ }
-    return "owner";
-  });
+  const [session, setSession] = useState<StoredSession | null>(() => readStoredSession());
+  const role: Role | "guest" = session?.user.role ?? "guest";
+  const authToken = session?.token;
+  /* Login form + where to land after signing in (editor when gated). */
+  const [authMode, setAuthMode] = useState<"signin" | "register">("signin");
+  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "", role: "owner" as "owner" | "reviewer" });
+  const [authError, setAuthError] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const postLoginRef = useRef<"home" | "editor">("home");
   const [savedId, setSavedId] = useState<number | null>(null);
-  const [screen, setScreen] = useState<"home" | "editor" | "features" | "about" | "contact" | "faq">("home");
+  const [screen, setScreen] = useState<"home" | "editor" | "features" | "about" | "contact" | "faq" | "login">("home");
   const [navOpen, setNavOpen] = useState(false);
   const [contact, setContact] = useState({ name: "", email: "", subject: "", message: "" });
   const [contactErrors, setContactErrors] = useState<Record<string, string>>({});
@@ -6523,7 +6554,8 @@ export function App() {
   const presentTouchRef = useRef<{ x: number; y: number } | null>(null);
   const [clientViewOnly, setClientViewOnly] = useState(false);
   const viewOnly = role === "reviewer" || clientViewOnly;
-  const canEdit = !viewOnly;
+  /* Guests never edit: the editor routes them to login (demo one-tap). */
+  const canEdit = !!session && !viewOnly;
   const [reviewAuthor, setReviewAuthor] = useState("Client");
   const [reviewText, setReviewText] = useState("");
   const [shareCodeInput, setShareCodeInput] = useState("");
@@ -6607,6 +6639,79 @@ export function App() {
     window.clearTimeout(flashTimerRef.current);
     flashTimerRef.current = window.setTimeout(() => setNotice(""), 3200);
   };
+  /* ---- session lifecycle ---- */
+  const applySession = (next: StoredSession | null) => {
+    setSession(next);
+    try {
+      if (next) localStorage.setItem("cbv-session", JSON.stringify(next));
+      else localStorage.removeItem("cbv-session");
+      localStorage.removeItem("cbv-role"); /* legacy demo switcher key */
+    } catch { /* private mode — session lasts for this tab only */ }
+    queryClient.invalidateQueries();
+  };
+  const signInWith = async (email: string, password: string, land: "home" | "editor") => {
+    setAuthBusy(true); setAuthError("");
+    try {
+      const r = await api.authLogin({ email: email.trim(), password });
+      if (!r.ok || !r.session) { setAuthError(r.message); return false; }
+      applySession(r.session);
+      setReviewAuthor(r.session.user.name);
+      setScreen(land);
+      flash(`Signed in as ${r.session.user.name} — ${ROLE_LABEL[r.session.user.role]}.`);
+      return true;
+    } catch (err) {
+      setAuthError(errText(err, "Sign-in failed — try again."));
+      return false;
+    } finally { setAuthBusy(false); }
+  };
+  const demoSignIn = (account: (typeof DEMO_ACCOUNTS)[number], land: "home" | "editor" = "editor") => {
+    setAuthMode("signin");
+    setAuthForm((f) => ({ ...f, email: account.email, password: DEMO_PASSWORD }));
+    void signInWith(account.email, DEMO_PASSWORD, land);
+  };
+  const submitAuth = async () => {
+    const email = authForm.email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setAuthError("Please enter a valid email address."); return; }
+    if (authMode === "register" && !authForm.name.trim()) { setAuthError("Please enter your name."); return; }
+    if (authForm.password.length < 8) { setAuthError("Password must be at least 8 characters."); return; }
+    if (authMode === "signin") { await signInWith(email, authForm.password, screen === "editor" ? "editor" : postLoginRef.current); return; }
+    setAuthBusy(true); setAuthError("");
+    try {
+      const r = await api.authRegister({ name: authForm.name.trim(), email, password: authForm.password, role: authForm.role });
+      if (!r.ok || !r.session) { setAuthError(r.message); return; }
+      applySession(r.session);
+      setReviewAuthor(r.session.user.name);
+      setScreen(screen === "editor" ? "editor" : postLoginRef.current);
+      flash(r.message);
+    } catch (err) { setAuthError(errText(err, "Could not create the account — try again.")); }
+    finally { setAuthBusy(false); }
+  };
+  const signOut = async () => {
+    const token = session?.token;
+    applySession(null);
+    setClientViewOnly(false); setActiveShareToken(null);
+    setScreen("home");
+    flash("Signed out. Browse freely — sign in (or one-tap a demo account) to open the Studio.");
+    if (token) { try { await api.authLogout({ token }); } catch { /* already gone */ } }
+  };
+  const goLogin = (land: "home" | "editor" = "home") => {
+    postLoginRef.current = land; setAuthError(""); setNavOpen(false); setScreen("login");
+  };
+  /* Validate a restored session once on load: expired/revoked/deactivated
+     falls back to signed-out safely instead of trusting localStorage. */
+  useEffect(() => {
+    const stored = readStoredSession();
+    if (!stored) return;
+    let live = true;
+    api.authMe({ token: stored.token }).then((r) => {
+      if (!live) return;
+      if (!r.user) { applySession(null); flash("Your session expired — please sign in again."); }
+      else if (r.user.role !== stored.user.role || r.user.name !== stored.user.name)
+        applySession({ ...stored, user: r.user });
+    }).catch(() => { /* offline — keep the local session until expiry */ });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const pushHistory = useCallback((label = "Edit set") => {
     setPast((p) => [...p.slice(-59), { label, doc: JSON.stringify(doc), at: Date.now() }]); setFuture([]);
   }, [doc]);
@@ -7079,9 +7184,13 @@ export function App() {
   }, []);
 
   /* persistence */
-  const scenesQuery = useQuery({ queryKey: ["scenes"], queryFn: () => api.listScenes({}) });
+  const scenesQuery = useQuery({
+    queryKey: ["scenes", session?.user.id ?? "guest"],
+    queryFn: () => api.listScenes({ authToken }),
+    enabled: role === "owner" || role === "admin",
+  });
   const saveMut = useMutation({
-    mutationFn: (_vars: { auto?: boolean }) => api.saveScene({ id: savedId, name: scene.name, data: JSON.stringify(doc) }),
+    mutationFn: (_vars: { auto?: boolean }) => api.saveScene({ id: savedId, name: scene.name, data: JSON.stringify(doc), authToken }),
     onSuccess: (r, vars) => {
       setSavedId(r.scene.id); rememberRecent(r.scene.id, r.scene.name);
       setAutosaveError(null); setLastAutosave(Date.now());
@@ -7097,7 +7206,7 @@ export function App() {
     },
   });
   const deleteSceneMut = useMutation({
-    mutationFn: (id: number) => api.deleteScene({ id }),
+    mutationFn: (id: number) => api.deleteScene({ id, authToken }),
     onSuccess: (_r, id) => {
       if (savedId === id) setSavedId(null);
       queryClient.invalidateQueries({ queryKey: ["scenes"] });
@@ -7157,47 +7266,54 @@ export function App() {
   }, [pendingDraft, scenesQuery.data]);
   const reviewsQuery = useQuery({
     queryKey: ["reviews", savedId, activeShareToken],
-    queryFn: () => api.listReviews({ sceneId: savedId, sceneName: scene.name, token: activeShareToken ?? undefined }),
+    queryFn: () => api.listReviews({ sceneId: savedId, sceneName: scene.name, token: activeShareToken ?? undefined, authToken }),
     enabled: modal === "review",
   });
   const reviewMut = useMutation({
     mutationFn: (status: "comment" | "approved" | "changes") =>
-      api.addReview({ sceneId: savedId, sceneName: scene.name, author: reviewAuthor || "Client", text: reviewText.trim() || (status === "approved" ? "Approved this layout." : "Changes requested."), status, token: activeShareToken ?? undefined }),
+      api.addReview({ sceneId: savedId, sceneName: scene.name, author: session?.user.name || reviewAuthor || "Client", text: reviewText.trim() || (status === "approved" ? "Approved this layout." : "Changes requested."), status, token: activeShareToken ?? undefined, authToken }),
     onSuccess: () => { setReviewText(""); queryClient.invalidateQueries({ queryKey: ["reviews", savedId] }); flash("Review saved."); },
     onError: (err) => flash(`Could not save the review: ${errText(err, "try again")}`),
   });
-  const usersQuery = useQuery({ queryKey: ["users"], queryFn: () => api.listUsers({}), enabled: modal === "admin" });
+  const usersQuery = useQuery({ queryKey: ["users", session?.user.id ?? "guest"], queryFn: () => api.listUsers({ authToken }), enabled: modal === "admin" && role === "admin" });
   const adminCatalogQuery = useQuery({ queryKey: ["catalog"], queryFn: () => api.listCatalog({}) });
   const shareLinksQuery = useQuery({
     queryKey: ["shareLinks", savedId],
-    queryFn: () => api.listShareLinks({ sceneId: savedId, sceneName: scene.name }),
-    enabled: modal === "review",
+    queryFn: () => api.listShareLinks({ sceneId: savedId, sceneName: scene.name, authToken }),
+    enabled: modal === "review" && (role === "owner" || role === "admin"),
   });
   const addUserMut = useMutation({
-    mutationFn: () => api.addUser(newUser),
-    onSuccess: () => { setNewUser({ name: "", email: "", role: "reviewer", password: "" }); queryClient.invalidateQueries({ queryKey: ["users"] }); flash("User added — password stored as salted PBKDF2 (prototype; no login yet)."); },
+    mutationFn: () => api.addUser({ ...newUser, authToken }),
+    onSuccess: () => { setNewUser({ name: "", email: "", role: "reviewer", password: "" }); queryClient.invalidateQueries({ queryKey: ["users"] }); flash("User added — they can sign in now; password stored only as salted PBKDF2."); },
     onError: (err) => flash(`Could not add user: ${err instanceof Error ? err.message : "check the fields"}`),
   });
   const addCatalogMut = useMutation({
-    mutationFn: () => api.addCatalogItem({ name: newCatalog.name.trim(), kind: newCatalog.kind as "prop", widthFt: newCatalog.widthFt, depthFt: newCatalog.depthFt }),
+    mutationFn: () => api.addCatalogItem({ name: newCatalog.name.trim(), kind: newCatalog.kind as "prop", widthFt: newCatalog.widthFt, depthFt: newCatalog.depthFt, authToken }),
     onSuccess: () => { setNewCatalog({ name: "", kind: "prop", widthFt: 2, depthFt: 2 }); queryClient.invalidateQueries({ queryKey: ["catalog"] }); flash("Catalog item added — it now appears in the library."); },
     onError: (err) => flash(`Could not add that catalog item: ${errText(err, "try again")}`),
   });
   const createShareMut = useMutation({
-    mutationFn: () => api.createShareLink({ sceneId: savedId, sceneName: scene.name }),
+    mutationFn: () => api.createShareLink({ sceneId: savedId, sceneName: scene.name, authToken }),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["shareLinks", savedId] }); flash("Share code created — hard to guess, and you can revoke it any time."); },
     onError: (err) => flash(`Could not create a share code: ${errText(err, "save the set first")}`),
   });
   const resolveShareMut = useMutation({
     mutationFn: () => api.resolveShareLink({ token: shareCodeInput.trim() }),
-    onSuccess: (r) => {
+    onSuccess: async (r) => {
       if (!r.ok || !r.sceneName || r.sceneId == null || !r.data) { flash(r.message); return; }
       let parsed: Doc;
       try { parsed = validateSceneDoc(JSON.parse(r.data) as unknown); }
       catch { flash("That share code's set could not be read — nothing was opened."); return; }
+      /* Guests opening a code are signed in as the Reviewer demo;
+         a signed-in Owner/Admin previews in read-only client mode
+         without losing their own session. */
+      if (!session) {
+        const reviewer = DEMO_ACCOUNTS.find((a) => a.role === "reviewer")!;
+        const ok = await signInWith(reviewer.email, DEMO_PASSWORD, "editor");
+        if (!ok) { flash("Share code accepted, but Reviewer demo sign-in failed — sign in from the Login page."); return; }
+      } else if (role !== "reviewer") setClientViewOnly(true);
       loadDoc(parsed, r.sceneId);
       setActiveShareToken(shareCodeInput.trim());
-      setRole("reviewer"); try { localStorage.setItem("cbv-role", "reviewer"); } catch { /* private mode */ }
       setModal(null);
       flash(`Opened “${r.sceneName}” as Reviewer — view, comment and approve.`);
     },
@@ -7862,10 +7978,10 @@ export function App() {
     ...FR_TRACE.map(([id, what, where]) => `${id}  ${what}  ->  ${where}`),
     "",
     "SECURITY (PROTOTYPE - HONEST SCOPE)",
-    "Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work.",
+    "Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work.",
     "Share codes are 128-bit random and revocable; stored passwords use",
-    "salted PBKDF2 (prototype hashing). Do not call this secure or a",
-    "working login in viva. Security checks so far are basic security",
+    "salted PBKDF2 (prototype hashing). In viva call it a local-prototype",
+    "login, not production security. Security checks so far are basic security",
     "testing of the client app, not a penetration test; an OWASP ZAP scan",
     "against a local preview is a future second opinion.",
     "",
@@ -8298,8 +8414,15 @@ export function App() {
 
   /* ---- Site navigation: full bar on dashboard + info pages, compact in the
      editor header/menu so the workspace stays usable. ---- */
-  type Page = "home" | "editor" | "features" | "about" | "contact" | "faq";
-  const goPage = (pg: Page) => { setNavOpen(false); setScreen(pg); };
+  type Page = "home" | "editor" | "features" | "about" | "contact" | "faq" | "login";
+  const goPage = (pg: Page) => {
+    setNavOpen(false);
+    /* Guests browse everything except the Studio: the editor prompts
+       login (with one-tap demo accounts) instead of silently editing. */
+    if (pg === "editor" && !session) { goLogin("editor"); return; }
+    if (pg === "login") { goLogin("home"); return; }
+    setScreen(pg);
+  };
   const goTemplates = () => {
     setNavOpen(false); setScreen("home");
     setTimeout(() => document.getElementById("templates-section")?.scrollIntoView({ behavior: "smooth", block: "start" }), 90);
@@ -8314,6 +8437,24 @@ export function App() {
     { key: "contact", label: "Contact Us", active: screen === "contact", go: () => goPage("contact") },
     { key: "faq", label: "Help / FAQ", active: screen === "faq", go: () => goPage("faq") },
   ];
+  /* Signed-in chip (name + role badge) / Login entry, shared by navs. */
+  const sessionChip = session ? (
+    <span className="flex shrink-0 items-center gap-2">
+      <span className="hidden max-w-44 items-center gap-2 rounded-[3px] border border-[var(--border-strong)] bg-[var(--surface2)] py-1.5 pl-3 pr-1.5 min-[560px]:flex"
+        title={`${session.user.email} — signed in as ${ROLE_LABEL[session.user.role]}`}>
+        <span className="truncate text-[13px] font-bold">{session.user.name}</span>
+        <span className="shrink-0 rounded-[2px] bg-[var(--ink)] px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#f5b95e]">
+          {ROLE_LABEL[session.user.role]}</span>
+      </span>
+      <button type="button" aria-label={`Sign out ${session.user.name}`}
+        className="shrink-0 rounded-[3px] border border-[var(--border-strong)] px-2.5 py-2 text-[12.5px] font-bold text-[var(--dim)] hover:border-[var(--ink)] hover:text-[var(--text)] sm:px-3 sm:text-[13px]"
+        onClick={() => void signOut()}>Sign out</button>
+    </span>
+  ) : (
+    <button type="button" aria-label="Login to StudioSim" onClick={() => goLogin(screen === "editor" ? "editor" : "home")}
+      className="shrink-0 rounded-[3px] border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-2 text-[13px] font-bold text-[var(--accent)] hover:bg-[#fbe3ba] sm:px-4">
+      Login</button>
+  );
   /* Global search: saved sets, templates, library gear, bodies, lenses, pages. */
   interface SearchHit { key: string; group: string; title: string; sub: string; run: () => void }
   const searchHits: SearchHit[] = (() => {
@@ -8441,7 +8582,7 @@ export function App() {
         </nav>
         <button type="button" aria-label="Search sets, templates and gear (Ctrl K)"
           title="Search sets, templates, gear, bodies and lenses (Ctrl/⌘+K)"
-          className="ml-auto flex shrink-0 items-center gap-2 rounded-[3px] border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-[13px] font-bold text-[var(--dim)] hover:border-[var(--ink)] hover:text-[var(--text)] lg:ml-3"
+          className="ml-auto hidden shrink-0 items-center gap-2 rounded-[3px] border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-[13px] font-bold text-[var(--dim)] hover:border-[var(--ink)] hover:text-[var(--text)] min-[560px]:flex lg:ml-3"
           onClick={() => { setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}>
           <IconMemo name="search" size={15} />
           <span className="hidden xl:inline">Search</span>
@@ -8451,6 +8592,7 @@ export function App() {
           className="flex shrink-0 items-center gap-1.5 rounded-[3px] border border-[var(--ink)] bg-[#171310] px-4 py-2 text-[13px] font-bold text-[#f5b95e] hover:bg-[var(--accent)] hover:text-[#fff8ec]">
           <IconMemo name="present" size={15} /><span className="hidden sm:inline">Present to Class</span><span className="sm:hidden">Present</span>
         </button>
+        {sessionChip}
         <button type="button" aria-label={navOpen ? "Close navigation menu" : "Open navigation menu"}
           aria-expanded={navOpen} aria-haspopup="true" onClick={() => setNavOpen(!navOpen)}
           className="grid h-10 w-10 shrink-0 place-items-center rounded-[3px] text-[var(--text)] hover:bg-[var(--surface2)] lg:hidden">
@@ -8469,6 +8611,19 @@ export function App() {
                 {n.label}
               </button>
             ))}
+          </div>
+          <button type="button" className="flex w-full items-center gap-2.5 border-t border-[var(--border)] px-4 py-3 text-left text-[14px] font-bold sm:px-6"
+            onClick={() => { setNavOpen(false); setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}>
+            <IconMemo name="search" size={16} /> Search sets, templates and gear</button>
+          <div className="flex items-center justify-between gap-3 border-t border-[var(--border)] px-4 py-3 sm:px-6">
+            {session ? (<>
+              <span className="min-w-0 text-[13.5px]"><strong className="block truncate">{session.user.name}</strong>
+                <span className="text-[var(--dim)]">{session.user.email} · {ROLE_LABEL[session.user.role]}</span></span>
+              <button type="button" className={btnActive} onClick={() => void signOut()}>Sign out</button>
+            </>) : (<>
+              <span className="text-[13.5px] text-[var(--dim)]">Browsing as a guest — the Studio needs a sign-in.</span>
+              <button type="button" className={btnActive} onClick={() => goLogin("editor")}>Login</button>
+            </>)}
           </div>
         </nav>
       )}
@@ -8570,7 +8725,7 @@ export function App() {
               <ul className="mt-3 space-y-2 text-[13.5px] leading-relaxed text-[var(--dim)]">
                 {["2D set builder with rooms 2–30 m, height 2–6 m", "Lighting simulator with five classic presets",
                   "Camera simulator — body, lens, focal, aperture, ISO, shutter", "Podcast acoustics and echo score",
-                  "Shot list, storyboard, call sheet PDF, budget", "Owner / Reviewer / Administrator role workflow (demo switcher), revocable sharing"].map((t) => (
+                  "Shot list, storyboard, call sheet PDF, budget", "Login page + Owner / Reviewer / Administrator roles, revocable sharing"].map((t) => (
                   <li key={t} className="flex gap-2"><span className="mt-0.5 shrink-0 text-[var(--accent)]"><IconMemo name="check" size={14} /></span>{t}</li>
                 ))}
               </ul>
@@ -8579,7 +8734,7 @@ export function App() {
               <h3 className="ss-kicker text-[var(--accent)]">Future scope</h3>
               <ul className="mt-3 space-y-2 text-[13.5px] leading-relaxed text-[var(--dim)]">
                 {["Cinematic environments — forest, street, rooftop, beach, desert, neon city, rain alley, cafe", "Cinematic Looks — neo-noir, moonlight, teal & orange and more", "Pro editor — Lighting / Scene / Looks panels, Plan / 3D / Frame viewport, transform gizmo", "AI lighting assistant (portrait / podcast / product)",
-                  "Camera-movement playback — dolly, pan, orbit", "Server-side login & authentication (bcrypt/Argon2)", "Studio booking"].map((t) => (
+                  "Camera-movement playback — dolly, pan, orbit", "Production authentication (bcrypt/Argon2, email verification)", "Studio booking"].map((t) => (
                   <li key={t} className="flex gap-2"><span aria-hidden className="shrink-0 font-mono text-[var(--faint)]">→</span>{t}</li>
                 ))}
               </ul>
@@ -8652,7 +8807,7 @@ export function App() {
           {[["NFR-01 · Performance", "Drag response ≤100 ms with up to 50 objects on the plan."],
             ["NFR-02 · Usability", "A new user builds a basic set within 10 minutes — templates, search, collapsible panels."],
             ["NFR-03 · Reliability", "Autosave every 30 seconds with a browser recovery copy, restored if newer than the server copy."],
-            ["NFR-04 · Security (prototype)", "Share codes are 128-bit random and revocable; passwords use salted PBKDF2. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work. Checks so far are basic security testing of the client app, not a penetration test — an OWASP ZAP scan against a local preview is a future second opinion."]].map(([t, d]) => (
+            ["NFR-04 · Security (prototype)", "Share codes are 128-bit random and revocable; passwords use salted PBKDF2. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work. Checks so far are basic security testing of the client app, not a penetration test — an OWASP ZAP scan against a local preview is a future second opinion."]].map(([t, d]) => (
             <div key={t} className="border-t border-[var(--border)] pt-4">
               <h3 className="font-mono text-[12.5px] font-semibold text-[var(--accent)]">{t}</h3>
               <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--dim)]">{d}</p>
@@ -8695,7 +8850,7 @@ export function App() {
             ["Does my work save automatically?",
              "Yes. Autosave runs every 30 seconds (NFR-03) with a browser recovery copy, plus the server copy once you press Save. If a newer recovery copy exists when you reopen, StudioSim offers to restore it."],
             ["How do sharing and roles work?",
-             "The Owner creates, edits, deletes and shares. Share generates a hard-to-guess code for one set; a Reviewer opening it can view, comment and approve, but not edit. Revoking the code stops it opening immediately. The Administrator manages users and the gear catalog. Honestly scoped: Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work."],
+             "The Owner creates, edits, deletes and shares. Share generates a hard-to-guess code for one set; a Reviewer opening it can view, comment and approve, but not edit. Revoking the code stops it opening immediately. The Administrator manages users and the gear catalog. Honestly scoped: Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work."],
             ["What can I export?",
              "A clean camera Frame PNG (no editor markers), the floor plan as SVG or PNG, a call sheet PDF with date, location, crew, schedule and equipment (FR-05), a storyboard from each camera's real position, the shot list, an equipment and buy-vs-rent budget list, and the scene file itself."],
             ["How does Present to Class work?",
@@ -8808,8 +8963,139 @@ export function App() {
         </aside>
       </div>
     </>);
+
+  /* ---- Login page: sign in / create account + one-tap demo roles ---- */
+  const loginPage = infoShell("05", "Login",
+    <>Sign in to the <em className="text-[var(--accent)]">Studio.</em></>,
+    "Owner builds and shares the set, Reviewer views it read-only and approves, Administrator manages users and the gear catalog. Guests can browse Home, Templates, Features, About, Contact and the presentation — the Studio itself asks for a sign-in, with one-tap demo accounts so the class demo never gets stuck.",
+    <>
+      {screen === "editor" && !session && (
+        <p role="status" className="mt-8 border border-[var(--accent-bright)] bg-[var(--accent-soft)] px-5 py-4 text-[14px] font-medium text-[#7c4a12]">
+          The Studio needs a sign-in before editing. Your set “{scene.name}” is loaded and waiting —
+          sign in below, or continue as the demo Owner in one tap.
+        </p>
+      )}
+      {session && (
+        <div className="mt-8 flex flex-wrap items-center gap-3 border border-[var(--border-strong)] bg-[var(--surface)] px-5 py-4">
+          <p className="text-[14px]">Signed in as <strong>{session.user.name}</strong>
+            <span className="ml-2 rounded-[2px] bg-[var(--ink)] px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#f5b95e]">{ROLE_LABEL[session.user.role]}</span>
+            <span className="block text-[12.5px] text-[var(--dim)]">{session.user.email} · session until {new Date(session.expires_at).toLocaleDateString([], { day: "numeric", month: "short" })}</span></p>
+          <span className="ml-auto flex flex-wrap gap-2">
+            <button type="button" className={btnActive} onClick={() => setScreen("editor")}>Open the Studio</button>
+            <button type="button" className={btn} onClick={() => void signOut()}>Sign out</button>
+          </span>
+          <p className="w-full text-[12.5px] text-[var(--dim)]">Switch roles for the demo with the one-tap accounts below — signing in as another demo replaces this session.</p>
+        </div>
+      )}
+      <div className="mt-10 grid gap-10 lg:grid-cols-[1fr_420px] lg:gap-14">
+        <section aria-label="Demo accounts">
+          <h2 className="font-display border-t-2 border-[var(--ink)] pt-4 text-[27px] font-semibold">One-tap demo accounts</h2>
+          <p className="mt-2 max-w-lg text-[13.5px] leading-relaxed text-[var(--dim)]">
+            For the class demo: tap a role and you are in — the form fills itself. Every demo account
+            uses the password <code className="font-mono font-bold text-[var(--text)]">{DEMO_PASSWORD}</code>.
+          </p>
+          <div className="mt-5 space-y-3">
+            {DEMO_ACCOUNTS.map((a) => (
+              <button key={a.role} type="button" disabled={authBusy}
+                aria-label={`Sign in as ${ROLE_LABEL[a.role]} demo — ${a.email}`}
+                className="card-lift block w-full border border-[var(--border-strong)] bg-[var(--surface)] px-5 py-4 text-left hover:border-[var(--ink)] disabled:opacity-50"
+                onClick={() => demoSignIn(a, "editor")}>
+                <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <span className="font-display text-[20px] font-semibold">{ROLE_LABEL[a.role]} demo</span>
+                  <span className="font-mono text-[12px] text-[var(--dim)]">{a.email} · {DEMO_PASSWORD}</span>
+                  <span aria-hidden className="ml-auto text-[13px] font-bold text-[var(--accent)]">Open Studio →</span>
+                </span>
+                <span className="mt-1 block text-[13px] leading-snug text-[var(--dim)]">{a.blurb}</span>
+              </button>
+            ))}
+          </div>
+          <button type="button" disabled={authBusy}
+            className="mt-4 text-[13.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] decoration-2 underline-offset-[6px] disabled:opacity-50"
+            onClick={() => demoSignIn(DEMO_ACCOUNTS[0]!, "editor")}>
+            Continue as demo Owner — no typing, straight into the Studio
+          </button>
+          <div className="mt-10 border-t border-[var(--border)] pt-5 text-[13px] leading-relaxed text-[var(--dim)]">
+            <p><strong className="text-[var(--text)]">What each role can do.</strong>{" "}
+              Owner — create, edit, delete, share and revoke sets; shot list, call sheet, budget and export.
+              Reviewer — open a shared set read-only (editor locked, banner shown), comment, approve or request changes; cannot edit, delete or share.
+              Administrator — everything an Owner can do, plus user management (roles, deactivate, delete) and the gear catalog.</p>
+            <p className="mt-3"><strong className="text-[var(--text)]">Honest scope.</strong>{" "}
+              This is local-prototype auth: accounts live in this Space's database, passwords are stored only as
+              salted PBKDF2 hashes, sessions are random tokens checked in the server actions, and the demo
+              credentials above are public by design, so demo sessions only reach demo/legacy sets — a registered user's sets stay out of demo reach. Production authentication (bcrypt/Argon2, email
+              verification, rate limiting) is future work — do not reuse a real password here.</p>
+          </div>
+        </section>
+        <section aria-label={authMode === "signin" ? "Sign in" : "Create account"}
+          className="h-fit border border-[var(--ink)] bg-[var(--surface)] p-6 shadow-[7px_7px_0_rgba(29,25,18,0.14)]">
+          <div className="flex rounded-[3px] border border-[var(--border)] bg-[var(--surface2)] p-1" role="tablist" aria-label="Sign in or create account">
+            {([["signin", "Sign in"], ["register", "Create account"]] as const).map(([m, label]) => (
+              <button key={m} type="button" role="tab" aria-selected={authMode === m}
+                className={`flex-1 rounded-[2px] px-3 py-2 text-[13.5px] font-bold ${authMode === m ? "bg-[var(--ink)] text-[#f3efe3]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                onClick={() => { setAuthMode(m); setAuthError(""); }}>{label}</button>
+            ))}
+          </div>
+          <form className="mt-5 space-y-4" onSubmit={(e) => { e.preventDefault(); void submitAuth(); }}>
+            {authMode === "register" && (
+              <label className="block text-[13px] font-bold">Name
+                <input {...FIELDS.authRegister.name} aria-label="Your name" autoComplete="name" placeholder="Your name"
+                  className="mt-1.5 w-full font-normal" value={authForm.name}
+                  onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} />
+              </label>
+            )}
+            <label className="block text-[13px] font-bold">Email
+              <input {...FIELDS.authLogin.email} aria-label="Email" type="email" autoComplete="email"
+                placeholder="you@example.com" className="mt-1.5 w-full font-normal" value={authForm.email}
+                onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
+            </label>
+            <label className="block text-[13px] font-bold">Password
+              <span className="mt-1.5 flex gap-2">
+                <input {...FIELDS.authLogin.password} aria-label="Password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={authMode === "register" ? "new-password" : "current-password"}
+                  placeholder={authMode === "register" ? "At least 8 characters" : "Your password"}
+                  className="min-w-0 flex-1 font-normal" value={authForm.password}
+                  onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
+                <button type="button" className={btn} aria-pressed={showPassword}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  onClick={() => setShowPassword(!showPassword)}>{showPassword ? "Hide" : "Show"}</button>
+              </span>
+            </label>
+            {authMode === "register" && (
+              <fieldset>
+                <legend className="text-[13px] font-bold">Role</legend>
+                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                  {([["owner", "Owner", "Build & share sets"], ["reviewer", "Reviewer", "View, comment, approve"]] as const).map(([r, label, hint]) => (
+                    <label key={r} className={`cursor-pointer border px-3.5 py-3 ${authForm.role === r ? "border-[var(--ink)] bg-[var(--accent-soft)]" : "border-[var(--border)] hover:border-[var(--border-strong)]"}`}>
+                      <span className="flex items-center gap-2 text-[14px] font-bold">
+                        <input type="radio" name="register-role" value={r} checked={authForm.role === r}
+                          aria-label={`Register as ${label}`}
+                          onChange={() => setAuthForm({ ...authForm, role: r })} />{label}</span>
+                      <span className="mt-0.5 block text-[12px] text-[var(--dim)]">{hint}</span>
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-2 text-[12px] text-[var(--dim)]">Administrator accounts are created by an existing administrator (Admin demo → Admin panel), never self-registered.</p>
+              </fieldset>
+            )}
+            {authError && <p role="alert" className="border border-red-300 bg-red-50 px-4 py-3 text-[13px] font-semibold text-red-800">{authError}</p>}
+            <button type="submit" disabled={authBusy} className={`${btnActive} w-full py-3 text-[15px]`}>
+              {authBusy ? "Please wait…" : authMode === "signin" ? "Sign in" : "Create account & sign in"}
+            </button>
+            <p className="text-center text-[12.5px] text-[var(--dim)]">
+              {authMode === "signin" ? "New to StudioSim? " : "Already have an account? "}
+              <button type="button" className="font-bold text-[var(--accent)] underline underline-offset-4"
+                onClick={() => { setAuthMode(authMode === "signin" ? "register" : "signin"); setAuthError(""); }}>
+                {authMode === "signin" ? "Create an account" : "Sign in"}</button>
+            </p>
+          </form>
+        </section>
+      </div>
+    </>);
+
   const infoPage = screen === "about" ? aboutPage : screen === "features" ? featuresPage
-    : screen === "contact" ? contactPage : screen === "faq" ? faqPage : null;
+    : screen === "contact" ? contactPage : screen === "faq" ? faqPage
+    : screen === "login" ? loginPage : null;
 
   const gridLines = useMemo(() => {
     const lines: ReactNode[] = [];
@@ -9320,16 +9606,16 @@ export function App() {
       note: "FR-05 turns planning into deliverables. The storyboard renders every camera's actual frame, the shot list records size, subjects and lens per shot, and the call sheet — date, location, crew, schedule, equipment — exports as a real PDF. The budget estimator also compares buy versus rent prices. This is the document the crew executes, which is where the saved time actually happens." },
     { kicker: "10 · Non-functional requirements", title: "Fast, learnable, safe", tag: "NFR-01 → NFR-04",
       caption: "Features impress; non-functional requirements decide whether people trust the tool on a real shoot day.",
-      points: ["NFR-01 Performance — drag response ≤100 ms with up to 50 objects", "NFR-02 Usability — a new user builds a basic set within 10 minutes", "NFR-03 Reliability — autosave every 30 seconds with recovery copy", "NFR-04 Security (prototype) — revocable share codes, salted PBKDF2 passwords, no login yet"],
-      note: "Four non-functional requirements. Performance: drag response within a hundred milliseconds at fifty objects. Usability: a new user builds a basic set in ten minutes without training — templates and a quick start help there. Reliability: autosave every thirty seconds with a recovery copy. Security, honestly: this is a local prototype — roles demonstrate the workflow, there is no StudioSim login, and server-side authentication with bcrypt or Argon2 is future work. What does exist: share codes are 128-bit random and revocable, and stored passwords use salted PBKDF2, never plain text." },
+      points: ["NFR-01 Performance — drag response ≤100 ms with up to 50 objects", "NFR-02 Usability — a new user builds a basic set within 10 minutes", "NFR-03 Reliability — autosave every 30 seconds with recovery copy", "NFR-04 Security (prototype) — login + roles, revocable share codes, salted PBKDF2 passwords"],
+      note: "Four non-functional requirements. Performance: drag response within a hundred milliseconds at fifty objects. Usability: a new user builds a basic set in ten minutes without training — templates and a quick start help there. Reliability: autosave every thirty seconds with a recovery copy. Security, honestly: login and the Owner, Reviewer and Administrator roles are implemented as a local prototype — accounts in this Space database, salted PBKDF2 passwords never plain text, random session tokens, role checks in the server actions, and public demo accounts for this class demo. Production authentication with bcrypt or Argon2, email verification and rate limiting is future work. Share codes are 128-bit random and revocable." },
     { kicker: "11 · SDLC model", title: "Agile Scrum + Prototyping — chosen, not defaulted", tag: "Software process",
       caption: "A visual simulator cannot be fully specified on paper: users must see the canvas, lighting and field of view before they know what they want. The process has to learn as it builds.",
       points: ["Prototype first validates the riskiest part: usability and realism", "Each sprint ships a usable increment — builder, lighting, camera…", "Umbrella activities throughout: tracking, risk, QA, configuration"],
       note: "For the SDLC model I chose Agile Scrum with Prototyping. Why? Requirements for a visual tool change once users see the prototype, and the biggest risk — usability and realism — must be validated early. Why not Waterfall? It freezes requirements before anyone sees the canvas. Why not Spiral? Its risk-analysis overhead suits huge projects, not a solo build. Six sprints plus a buffer, with umbrella activities running throughout." },
     { kicker: "12 · Architecture & formulas", title: "Simple stack, honest maths", tag: "Design",
       caption: "A React + TypeScript client talks to typed server actions over a relational database — and every preview is a labelled estimate from a real formula, never a fake number.",
-      points: ["Client → typed actions → database with numbered migrations", "Demo role switcher shows each workflow — it is not access control", "Estimates are labelled estimates — no physically-accurate claims"],
-      note: "Architecture is deliberately simple: a React and TypeScript client, typed server actions as the only boundary, and a relational database with numbered migrations. The role switcher only demonstrates the Owner, Reviewer and Administrator workflows — it is not a login or access control; server-side authentication is future work. The maths is real but honest: field of view from sensor width and focal length, lighting brightness by inverse-square, and echo by the RT60 formula. Every number is labelled an estimate." },
+      points: ["Client → typed actions → database with numbered migrations", "Login sessions carry the role; every action checks it server-side", "Estimates are labelled estimates — no physically-accurate claims"],
+      note: "Architecture is deliberately simple: a React and TypeScript client, typed server actions as the only boundary, and a relational database with numbered migrations. Login is implemented as a local prototype: the session token carries the Owner, Reviewer or Administrator role and every server action checks it before reading or writing, so a Reviewer session cannot edit even if a button were shown. Demo accounts are public for the class demo, and production authentication is future work. The maths is real but honest: field of view from sensor width and focal length, lighting brightness by inverse-square, and echo by the RT60 formula. Every number is labelled an estimate." },
     { kicker: "13 · Risks & mitigation", title: "What could go wrong — and the plan for it", tag: "Risk management",
       caption: "Each risk in Chapter 1 has a probability, an impact, a mitigation and a contingency, reviewed every sprint — not discovered at submission time.",
       points: ["Biggest risk: the preview looks unrealistic → prototype early, label estimates", "Scope creep → backlog priorities; low-priority work is postponed", "Exams and illness → two buffer weeks are already in the plan"],
@@ -9355,9 +9641,9 @@ export function App() {
       }}>
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
 
-      {screen !== "editor" ? (<>
+      {screen !== "editor" || !session ? (<>
         {siteNav}
-        {screen !== "home" ? infoPage : (
+        {screen === "editor" && !session ? loginPage : screen !== "home" ? infoPage : (
         <div key="home" className="ss-page-in ss-home-bg ss-page-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <div className="mx-auto w-full max-w-6xl px-4 pb-12 pt-5 sm:px-6 lg:py-8">
 
@@ -9541,13 +9827,35 @@ export function App() {
                 <span className="ss-kicker text-[var(--accent)]">03</span>
                 <h2 className="font-display text-[27px] font-semibold">Your sets</h2>
                 <span className="font-mono text-[11.5px] text-[var(--dim)]">
-                  {scenesQuery.data ? `${scenesQuery.data.scenes.length} saved · most recent first` : "Loading…"}</span>
+                  {scenesQuery.data ? `${scenesQuery.data.scenes.length} saved · most recent first`
+                    : role === "guest" ? "sign in to see your sets"
+                    : role === "reviewer" ? "reviewers open shared sets by code" : "Loading…"}</span>
                 <button type="button" className={`${btn} ml-auto`}
                   onClick={() => loadDoc({ scene: { ...DEFAULT_SCENE, name: "Untitled set" }, items: [], shots: [], keys: {} }, null)}>
                   + New Set</button>
               </div>
               {scenesQuery.error && <p className="mt-3 text-[13.5px] text-red-600">Could not load saved sets — templates below still work.</p>}
-              {scenesQuery.isPending && (
+              {role === "guest" ? (
+                <div className="relative mt-5 border border-dashed border-[var(--border-strong)] px-6 py-7">
+                  <p className="font-display text-[19px] font-semibold">Your sets live behind a sign-in</p>
+                  <p className="mt-1 max-w-md text-[13.5px] leading-relaxed text-[var(--dim)]">
+                    Browse templates freely as a guest. Sign in as the Owner demo (one tap) and every
+                    saved set — including the existing ones — is right here.</p>
+                  <button type="button" className={`${btnActive} mt-4`} onClick={() => goLogin("home")}>Login — demo accounts inside</button>
+                </div>
+              ) : role === "reviewer" ? (
+                <div className="relative mt-5 border border-dashed border-[var(--border-strong)] px-6 py-7">
+                  <p className="font-display text-[19px] font-semibold">Reviewer — shared sets only</p>
+                  <p className="mt-1 max-w-md text-[13.5px] leading-relaxed text-[var(--dim)]">
+                    You are signed in as {session?.user.name}. Reviewers open a set with its share code
+                    (Studio → Share / client review), view it read-only, then comment and approve.
+                    Switch to the Owner demo to build and save your own sets.</p>
+                  <span className="mt-4 flex flex-wrap gap-2">
+                    <button type="button" className={btnActive} onClick={() => { setScreen("editor"); setModal("review"); }}>Open with a share code</button>
+                    <button type="button" className={btn} onClick={() => goLogin("editor")}>Switch account</button>
+                  </span>
+                </div>
+              ) : scenesQuery.isPending && (
                 <div className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3" role="status" aria-label="Loading your saved sets">
                   {[0, 1, 2].map((i) => (
                     <div key={i} className="border border-[var(--border)] bg-[var(--surface)] p-2 pb-4" aria-hidden>
@@ -9605,7 +9913,7 @@ export function App() {
                             const copyData = docDataWithName(sv.data, copyName);
                             if (!copyData) { flash("That saved set could not be read, so it was not duplicated."); return; }
                             try {
-                              await api.saveScene({ id: null, name: copyName, data: copyData });
+                              await api.saveScene({ id: null, name: copyName, data: copyData, authToken });
                               queryClient.invalidateQueries({ queryKey: ["scenes"] }); flash(`Duplicated as “${copyName}”.`);
                             } catch (err) { flash(`Could not duplicate that set: ${errText(err, "try again")}`); }
                           }}>Duplicate</button>
@@ -9625,7 +9933,7 @@ export function App() {
                           const renamedData = docDataWithName(sv.data, name);
                           if (!renamedData) { flash("That saved set could not be read, so it was not renamed."); return; }
                           try {
-                            await api.saveScene({ id: sv.id, name, data: renamedData });
+                            await api.saveScene({ id: sv.id, name, data: renamedData, authToken });
                             if (savedId === sv.id) updateScene({ name });
                             rememberRecent(sv.id, name);
                             queryClient.invalidateQueries({ queryKey: ["scenes"] });
@@ -9763,7 +10071,7 @@ export function App() {
           </span>
         </div>
         <button type="button" aria-label="Back to home dashboard" title="Home — your sets & templates"
-          className="flex shrink-0 items-center gap-1.5 px-2 py-2 text-[12.5px] font-bold text-[var(--dim)] underline decoration-transparent underline-offset-4 hover:text-[var(--text)] hover:decoration-[var(--accent-bright)]"
+          className="hidden shrink-0 items-center gap-1.5 px-2 py-2 text-[12.5px] font-bold text-[var(--dim)] underline decoration-transparent underline-offset-4 hover:text-[var(--text)] hover:decoration-[var(--accent-bright)] min-[560px]:flex"
           onClick={() => setScreen("home")}><IconMemo name="home" size={15} /><span className="hidden md:inline">Home</span></button>
         <span aria-hidden className="mx-1.5 hidden h-8 w-px bg-[var(--border)] sm:block" />
         <span className="min-w-0 flex-1 sm:flex-none">
@@ -9788,6 +10096,7 @@ export function App() {
               <button key={pg} type="button" className={navLinkCls(false)} onClick={() => goPage(pg)}>{label}</button>
             ))}
           </span>
+          {sessionChip}
           <button type="button" aria-label="Present to class — cinematic presentation mode"
             className="flex items-center gap-1.5 rounded-[3px] border border-[var(--ink)] bg-[#171310] px-4 py-2 text-[13px] font-bold text-[#f5b95e] hover:bg-[var(--accent)] hover:text-[#fff8ec]"
             title="Presentation mode for the class projector (Future Scope demo)"
@@ -9837,21 +10146,19 @@ export function App() {
                   </button>
                 ))}
                 <div className="my-1.5 h-px bg-[var(--border)]" aria-hidden />
-                <label className="flex items-center justify-between gap-2 px-3 py-1.5 text-[13px] font-medium text-[var(--dim)]">Role (demo)
-                  <select aria-label="Demo role switcher — workflow preview, not access control" value={role} className="!min-h-8 py-0.5"
-                    title="Demo workflow switcher only — not a login or access control. Server-side authentication is future work."
-                    onChange={(e) => {
-                      const r = e.target.value as "owner" | "reviewer" | "admin";
-                      setRole(r); try { localStorage.setItem("cbv-role", r); } catch { /* private mode */ }
-                      flash(r === "reviewer" ? "Demo preview: Reviewer workflow — view, comment and approve."
-                        : r === "admin" ? "Demo preview: Administrator workflow — manage users and the gear catalog."
-                        : "Demo preview: Owner workflow — create, edit, delete, share and revoke links.");
-                    }}>
-                    <option value="owner">Owner</option>
-                    <option value="reviewer">Reviewer</option>
-                    <option value="admin">Administrator</option>
-                  </select>
-                </label>
+                <div className="px-3 py-1.5 text-[13px]">
+                  {session ? (<>
+                    <span className="block font-bold text-[var(--text)]">{session.user.name}
+                      <span className="ml-2 rounded-[2px] bg-[var(--ink)] px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#f5b95e]">{ROLE_LABEL[session.user.role]}</span></span>
+                    <span className="block truncate text-[12px] text-[var(--dim)]">{session.user.email}</span>
+                    <span className="mt-1 flex gap-1">
+                      <button type="button" className={btn} onClick={() => { setMoreOpen(false); goLogin("editor"); }}>Switch account</button>
+                      <button type="button" className={btn} onClick={() => { setMoreOpen(false); void signOut(); }}>Sign out</button>
+                    </span>
+                  </>) : (
+                    <button type="button" className={btn} onClick={() => { setMoreOpen(false); goLogin("editor"); }}>Login</button>
+                  )}
+                </div>
                 <div className="hidden items-center justify-between px-3 py-1.5 text-[13px] font-medium text-[var(--dim)] lg:flex">
                   <span>Panels</span>
                   <span className="flex gap-1">
@@ -9869,12 +10176,13 @@ export function App() {
       {viewOnly && (
         <div className="flex flex-wrap items-center justify-center gap-3 border-b border-[var(--border)] bg-[var(--accent-soft)] px-3 py-2 text-[12.5px] font-medium text-[#7c4a12]">
           {role === "reviewer"
-            ? "Reviewer role — view the shared set, comment and approve. Only the owner edits (simultaneous editing is excluded in v1)."
-            : "Client view-only mode — layout is locked."}
-          <button type="button" className={btn} onClick={() => {
-            setClientViewOnly(false);
-            if (role === "reviewer") { setRole("owner"); try { localStorage.setItem("cbv-role", "owner"); } catch { /* private mode */ } }
-          }}>Exit view-only</button>
+            ? `Reviewer${session ? ` (${session.user.name})` : ""} — read-only: view the shared set, comment and approve. Only the Owner edits; sign in as the Owner demo to make changes.`
+            : "Client view-only mode — layout is locked for this preview."}
+          {role === "reviewer" ? (
+            <button type="button" className={btn} onClick={() => goLogin("editor")}>Switch account</button>
+          ) : (
+            <button type="button" className={btn} onClick={() => setClientViewOnly(false)}>Exit view-only</button>
+          )}
         </div>
       )}
       {pendingDraft && (
@@ -11912,7 +12220,8 @@ export function App() {
 
             {modal === "saved" && (
               <div>
-                {scenesQuery.isPending && <p className="text-[13.5px] text-[var(--dim)]">Loading saved scenes…</p>}
+                {role === "reviewer" && <p className="text-[13.5px] text-[var(--dim)]">Reviewers open shared sets with a share code (Share / client review) — saved-set management is Owner/Admin only.</p>}
+                {role !== "reviewer" && scenesQuery.isPending && <p className="text-[13.5px] text-[var(--dim)]">Loading saved scenes…</p>}
                 {scenesQuery.error && <p className="text-[13.5px] text-red-600">Could not load saved scenes. Try again in a moment.</p>}
                 {scenesQuery.data?.scenes.length === 0 && (
                   <p className="text-[13.5px] text-[var(--dim)]">No saved scenes yet — press Save and your plan will be kept here.</p>)}
@@ -11938,7 +12247,7 @@ export function App() {
                           const renamedData = docDataWithName(s.data, name);
                           if (!renamedData) { flash("That saved set could not be read, so it was not renamed."); return; }
                           try {
-                            await api.saveScene({ id: s.id, name, data: renamedData });
+                            await api.saveScene({ id: s.id, name, data: renamedData, authToken });
                             /* If this set is open, rename it in the editor too —
                                otherwise the next autosave reverts the rename. */
                             if (savedId === s.id) updateScene({ name });
@@ -11954,7 +12263,7 @@ export function App() {
                           const copyData = docDataWithName(s.data, copyName);
                           if (!copyData) { flash("That saved set could not be read, so it was not copied."); return; }
                           try {
-                            await api.saveScene({ id: null, name: copyName, data: copyData });
+                            await api.saveScene({ id: null, name: copyName, data: copyData, authToken });
                             queryClient.invalidateQueries({ queryKey: ["scenes"] });
                             flash(`Copied as “${copyName}”.`);
                           } catch (err) { flash(`Could not copy that set: ${errText(err, "try again")}`); }
@@ -12153,7 +12462,7 @@ export function App() {
                   Owner shares, Reviewer (client or studio owner) views, comments and approves —
                   only the owner edits in the workflow, and simultaneous editing is excluded in v1. Share codes are
                   128-bit random values (hard to guess) and can be revoked; a revoked code no longer
-                  opens the set. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work.
+                  opens the set. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work.
                 </p>
                 <div className="rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-4">
                   <div className="flex flex-wrap items-center gap-2">
@@ -12164,6 +12473,10 @@ export function App() {
                         createShareMut.mutate();
                       }}>Create share code</button>
                   </div>
+                  {(role === "reviewer" || clientViewOnly) && (
+                    <p className="mt-1.5 text-[12.5px] font-semibold text-[var(--accent)]">
+                      Reviewers cannot create or revoke share codes — that stays with the Owner. Paste a code below to open a shared set.</p>
+                  )}
                   <p className="mt-1.5 text-[12.5px] text-[var(--dim)]">
                     A code opens this saved set for a reviewer, and keeps working if you rename the set.
                     In the local/offline version, codes only work in the same browser on the same computer —
@@ -12182,7 +12495,7 @@ export function App() {
                             disabled={!canEdit}
                             onClick={async () => {
                               try {
-                                await api.revokeShareLink({ id: l.id });
+                                await api.revokeShareLink({ id: l.id, authToken });
                                 queryClient.invalidateQueries({ queryKey: ["shareLinks", savedId] });
                                 flash("Share code revoked — it no longer opens this set.");
                               } catch (err) { flash(`Could not revoke that code: ${errText(err, "try again")}`); }
@@ -12291,7 +12604,7 @@ export function App() {
                           ["NFR-01", "Drag response ≤100 ms with up to 50 objects", "High", "Checks tab counts objects against the 50-object target"],
                           ["NFR-02", "New user creates a basic set within 10 minutes, no training", "Medium", "3-step quick start, templates, search, collapsible panels"],
                           ["NFR-03", "Autosave every 30 seconds; browser recovery copy, restore if newer than server", "High", "30-second autosave; recovery prompt on reopening"],
-                          ["NFR-04", "Share codes hard to guess and revocable; prototype password hashing", "High", "128-bit random codes, revoke stops them opening; passwords salted PBKDF2 — no login yet, server auth (bcrypt/Argon2) is future work"],
+                          ["NFR-04", "Login + roles; share codes hard to guess and revocable; prototype password hashing", "High", "Login page + demo accounts, sessions, role checks in actions; 128-bit codes, revoke stops them opening; passwords salted PBKDF2 — production auth (bcrypt/Argon2) is future work"],
                         ].map(([id, req, pri, where]) => (
                           <tr key={id} className="border-b border-[var(--border)]/60 align-top">
                             <td className="py-1.5 pr-2 font-mono font-bold">{id}</td><td className="py-1.5 pr-2">{req}</td>
@@ -12303,7 +12616,7 @@ export function App() {
                   </div>
                   <p className="mt-2"><strong>Roles.</strong> Owner — create, edit, delete, share, revoke. Reviewer (client / studio owner) —
                     view shared sets, comment, approve. Administrator — manage user accounts and the gear catalog.
-                    Only the owner edits in the workflow; simultaneous editing is excluded from v1. The ••• menu role switcher demonstrates each workflow — it is not access control. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work.</p>
+                    Only the Owner (and Administrator) edits; simultaneous editing is excluded from v1. Sign in from the Login page — demo accounts for all three roles are one tap. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work.</p>
                   <p className="mt-1 text-[var(--dim)]"><strong>Clarified ambiguities:</strong> the lighting preview is an approximate
                     estimate, not physically accurate; podcast angle suggestions add wide/close/over-shoulder cameras for the
                     placed speakers; lighting is flagged unbalanced past a 4:1 ratio.</p>
@@ -12320,7 +12633,7 @@ export function App() {
                       <thead><tr className="border-b border-[var(--border)]"><th className="py-1.5 pr-2">Sprint</th><th className="py-1.5 pr-2">Weeks</th><th className="py-1.5 pr-2">Work</th><th className="py-1.5">Deliverable</th></tr></thead>
                       <tbody>
                         {[
-                          ["1", "1–2", "Roles (workflow demo), database, gear catalog", "Role workflow + catalog (login = future work)"],
+                          ["1", "1–2", "Login, roles, database, gear catalog", "Login page + role workflow + catalog"],
                           ["2", "3–4", "2D set builder, drag-and-drop, templates, save/open/autosave", "Usable set builder"],
                           ["3", "5–6", "Lighting presets, camera body/lens, field of view", "Lighting & camera preview"],
                           ["4", "7–8", "Podcast mode, mic patterns, echo score", "Podcast layout with score"],
@@ -12358,7 +12671,7 @@ export function App() {
                   <h4 className="font-display text-[17px] tracking-[0.03em]">1.5 Scope, feasibility &amp; conclusion</h4>
                   <p className="mt-1"><strong>Included:</strong> set builder, lighting &amp; camera simulators, podcast mode, shot list,
                     call sheet, budget estimator, sharing &amp; comments. <strong>Excluded from v1 (future scope):</strong> 3D preview,
-                    studio booking, AI lighting suggestions, simultaneous editing, server-side login/authentication (bcrypt/Argon2).</p>
+                    studio booking, AI lighting suggestions, simultaneous editing, production authentication (bcrypt/Argon2, email verification).</p>
                   <p className="mt-1 text-[var(--dim)]"><strong className="text-[var(--text)]">Future-scope prototype (demo):</strong> the
                     Next Level Studio and Present mode prototype that future scope — 3D orbit preview, AI lighting
                     suggestions, camera-movement playback and a cinematic class presentation — clearly labelled
@@ -12374,29 +12687,35 @@ export function App() {
             {modal === "admin" && (
               <div className="space-y-5 text-[13.5px]">
                 {role !== "admin" && (
-                  <p className="rounded-[4px] bg-amber-50 p-3 text-amber-900">
-                    You are previewing the <strong>{role}</strong> workflow. This switcher is a demo, not a login or
-                    access control — switch Role (demo) to <strong>Administrator</strong> in the ••• menu to preview
-                    managing user accounts and the gear catalog. Server-side authentication is future work.
-                  </p>
+                  <div className="rounded-[4px] bg-amber-50 p-3 text-amber-900">
+                    <p>You are signed in as <strong>{session ? `${session.user.name} (${ROLE_LABEL[session.user.role]})` : "a guest"}</strong>.
+                    User management and the gear catalog are Administrator-only, enforced in the server actions —
+                    sign in as the Admin demo to manage accounts.</p>
+                    <button type="button" className={`${btnActive} mt-2`}
+                      onClick={() => { setModal(null); demoSignIn(DEMO_ACCOUNTS.find((a) => a.role === "admin")!, "editor"); }}>
+                      Sign in as Admin demo</button>
+                  </div>
                 )}
                 <section>
                   <h3 className="font-display text-[17px] tracking-[0.03em]">User accounts &amp; roles</h3>
-                  <p className="mt-1 text-[var(--dim)]">Project owner: Dhyey V. Seta (ku2407u1042). Passwords are stored only as
-                    salted PBKDF2 hashes (prototype hashing, never shown) — no login uses them yet; production needs
-                    server-side bcrypt/Argon2. Owner edits and shares; Reviewer views, comments and approves;
-                    Administrator manages users and the catalog. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work.</p>
+                  <p className="mt-1 text-[var(--dim)]">Project owner: Dhyey V. Seta (ku2407u1042). Login is live as a local
+                    prototype: passwords are stored only as salted PBKDF2 hashes (never shown), sessions are random
+                    tokens, and role checks run in the server actions. Owner edits and shares; Reviewer views, comments
+                    and approves; Administrator manages users and the catalog. Production authentication
+                    (bcrypt/Argon2, email verification, rate limiting) is future work.</p>
                   <div className="mt-2 space-y-1.5">
-                    {usersQuery.isPending && <p className="text-[var(--dim)]">Loading users…</p>}
+                    {role === "admin" && usersQuery.isPending && <p className="text-[var(--dim)]">Loading users…</p>}
                     {usersQuery.data?.users.length === 0 && <p className="text-[var(--dim)]">No managed users yet — add a reviewer or administrator below.</p>}
                     {usersQuery.data?.users.map((u) => (
                       <div key={u.id} className="flex flex-wrap items-center gap-2 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
-                        <span className="min-w-40 flex-1"><strong>{u.name}</strong> <span className="text-[var(--dim)]">{u.email}</span></span>
-                        <select aria-label={`Role for ${u.name}`} value={u.role} disabled={role !== "admin"}
+                        <span className="min-w-40 flex-1"><strong>{u.name}</strong> <span className="text-[var(--dim)]">{u.email}</span>
+                          {session?.user.id === u.id && <span className="ml-2 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--accent)]">you</span>}
+                          {!u.active && <span className="ml-2 rounded-[2px] bg-red-100 px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-red-800">deactivated</span>}</span>
+                        <select aria-label={`Role for ${u.name}`} value={u.role} disabled={role !== "admin" || session?.user.id === u.id}
                           onChange={async (e) => {
                             const nextRole = e.target.value as "owner" | "reviewer" | "admin";
                             try {
-                              await api.updateUserRole({ id: u.id, role: nextRole });
+                              await api.updateUserRole({ id: u.id, role: nextRole, authToken });
                               queryClient.invalidateQueries({ queryKey: ["users"] }); flash(`${u.name} is now ${nextRole}.`);
                             } catch (err) {
                               queryClient.invalidateQueries({ queryKey: ["users"] });
@@ -12405,10 +12724,19 @@ export function App() {
                           }}>
                           <option value="owner">Owner</option><option value="reviewer">Reviewer</option><option value="admin">Administrator</option>
                         </select>
-                        <button type="button" className={btn} disabled={role !== "admin"} aria-label={`Remove user ${u.name}`}
+                        <button type="button" className={btn} disabled={role !== "admin" || session?.user.id === u.id}
+                          aria-label={`${u.active ? "Deactivate" : "Reactivate"} user ${u.name}`}
                           onClick={async () => {
                             try {
-                              await api.deleteUser({ id: u.id });
+                              await api.setUserActive({ id: u.id, active: !u.active, authToken });
+                              queryClient.invalidateQueries({ queryKey: ["users"] });
+                              flash(u.active ? `${u.name} deactivated — sign-in blocked, sessions revoked.` : `${u.name} reactivated — they can sign in again.`);
+                            } catch (err) { flash(`Could not ${u.active ? "deactivate" : "reactivate"} ${u.name}: ${errText(err, "try again")}`); }
+                          }}>{u.active ? "Deactivate" : "Reactivate"}</button>
+                        <button type="button" className={btn} disabled={role !== "admin" || session?.user.id === u.id} aria-label={`Remove user ${u.name}`}
+                          onClick={async () => {
+                            try {
+                              await api.deleteUser({ id: u.id, authToken });
                               queryClient.invalidateQueries({ queryKey: ["users"] }); flash(`Removed ${u.name}.`);
                             } catch (err) { flash(`Could not remove ${u.name}: ${errText(err, "try again")}`); }
                           }}>Remove</button>
@@ -12431,9 +12759,9 @@ export function App() {
                     disabled={role !== "admin" || !newUser.name.trim() || !newUser.email.trim() || newUser.password.length < 8 || addUserMut.isPending}
                     onClick={() => addUserMut.mutate()}>Add user</button>
                   <div className="mt-4 border-t border-[var(--border)] pt-3">
-                    <p className="font-semibold">Check a stored password (prototype)</p>
-                    <p className="mt-0.5 text-[12.5px] text-[var(--dim)]">Verifies against the salted PBKDF2 hash and upgrades any legacy
-                      unsalted hash on success. This is not a login and creates no session.</p>
+                    <p className="font-semibold">Check a stored password</p>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--dim)]">The same salted-PBKDF2 check login uses; upgrades any legacy
+                      unsalted hash on success. Checking creates no session.</p>
                     <div className="mt-2 grid gap-2 sm:grid-cols-2">
                       <input {...FIELDS.verifyUserPassword.email} aria-label="Email for password check" placeholder="Email"
                         value={verifyPw.email} onChange={(e) => setVerifyPw({ ...verifyPw, email: e.target.value })} />
@@ -12444,7 +12772,7 @@ export function App() {
                       disabled={role !== "admin" || !verifyPw.email.trim() || !verifyPw.password}
                       onClick={async () => {
                         try {
-                          const r = await api.verifyUserPassword({ email: verifyPw.email.trim(), password: verifyPw.password });
+                          const r = await api.verifyUserPassword({ email: verifyPw.email.trim(), password: verifyPw.password, authToken });
                           setVerifyPw({ email: verifyPw.email, password: "" });
                           flash(r.message);
                         } catch (err) { flash(`Password check failed: ${errText(err, "try again")}`); }
@@ -12463,7 +12791,7 @@ export function App() {
                         <button type="button" className={btn} disabled={role !== "admin"} aria-label={`Remove catalog item ${ci.name}`}
                           onClick={async () => {
                             try {
-                              await api.deleteCatalogItem({ id: ci.id });
+                              await api.deleteCatalogItem({ id: ci.id, authToken });
                               queryClient.invalidateQueries({ queryKey: ["catalog"] }); flash(`Removed ${ci.name} from the catalog.`);
                             } catch (err) { flash(`Could not remove ${ci.name}: ${errText(err, "try again")}`); }
                           }}>Remove</button>
@@ -12872,7 +13200,7 @@ export function App() {
                 <p><strong className="text-[var(--text)]">3. Check the frame.</strong> The Viewfinder renders the selected camera’s shot — select a camera and pick its body and lens from the grouped dropdowns (bodies by brand, lenses by type, with search inside — Canon R5, Sony FX3, ARRI ALEXA Mini LF…); mount compatibility, crop factor and focal range drive the cone, frame and exposure. Checks flags crossed 180° lines, empty frames and mis-aimed lights.</p>
                 <p><strong className="text-[var(--text)]">4. Animate it.</strong> Select an actor or camera, press Set Key, scrub the timeline, move it, Set Key again — then Play to preview the move as an animatic.</p>
                 <p><strong className="text-[var(--text)]">5. Take it to set.</strong> Build the Shot List, preview the Storyboard, download the call sheet PDF, and export the floor plan as PNG, the shot list as CSV, or the whole scene as JSON. Autosave runs every 30 seconds; Save keeps named scenes for later.</p>
-                <p><strong className="text-[var(--text)]">Roles &amp; sharing.</strong> Owner edits and shares, Reviewer views/comments/approves, Administrator manages users and the gear catalog (Role (demo) switcher in the ••• menu — a workflow preview, not access control). Share codes are hard to guess and revocable. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work. Room length/width run 2–30 m and height 2–6 m, and objects stay inside the room. See <strong className="text-[var(--text)]">Project</strong> for the Chapter 1 approach behind StudioSim.</p>
+                <p><strong className="text-[var(--text)]">Roles &amp; sharing.</strong> Owner edits and shares, Reviewer views/comments/approves read-only, Administrator manages users and the gear catalog. Sign in on the Login page — Owner, Reviewer and Admin demo accounts are one tap. Share codes are hard to guess and revocable. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work. Room length/width run 2–30 m and height 2–6 m, and objects stay inside the room. See <strong className="text-[var(--text)]">Project</strong> for the Chapter 1 approach behind StudioSim.</p>
                 <p><strong className="text-[var(--text)]">Next Level (Future Scope demo).</strong> Chapter 1 keeps 3D preview and AI lighting in future scope — the <strong className="text-[var(--text)]">Present</strong> button tours the whole product full-screen for a projector (problem → solution → FR-01–FR-05 demo → SDLC → future scope; ←/→ or Space to move, N for speaker notes, F fullscreen, Esc exit), and <strong className="text-[var(--text)]">Next Level Studio</strong> prototypes camera-movement playback (dolly/pan/orbit/actor-walk with REC timecode), a drag-to-orbit 3D preview, an AI lighting assistant for portrait/podcast/product, a before/after lighting slider, live stats and a storyboard poster PDF.</p>
                 <div>
                   <p className="ss-kicker text-[var(--accent)]">Keyboard shortcuts</p>
@@ -13017,7 +13345,7 @@ export function App() {
                     </div>
                   ))}
                   <p className="text-[13px] font-semibold text-[#cbbd9d] sm:col-span-2">
-                    + Administrator manages users, roles and the gear catalog. Roles here demonstrate the workflow — this prototype has no login; server-side authentication is future work.</p>
+                    + Administrator manages users, roles and the gear catalog. Login and roles run as a local prototype with public demo accounts; production authentication is future work.</p>
                 </div>
               );
             case 3: /* Solution flow */
@@ -13175,7 +13503,7 @@ export function App() {
                   {[["≤100", "ms", "NFR-01 · Performance", "Drag response with up to 50 objects on the plan"],
                     ["10", "min", "NFR-02 · Usability", "New user builds a basic set, no training — templates + quick start"],
                     ["30", "sec", "NFR-03 · Reliability", "Autosave + browser recovery copy, restored if newer"],
-                    ["128", "-bit", "NFR-04 · Security", "Random share codes, revocable instantly · prototype hashing, no login"]].map(([big, unit, t, d], i) => (
+                    ["128", "-bit", "NFR-04 · Security", "Random share codes, revocable instantly · login + roles, PBKDF2 hashing"]].map(([big, unit, t, d], i) => (
                     <div key={t} className={`${card} ss-fade-up`} style={{ animationDelay: `${i * 120}ms` }}>
                       <p className="font-display text-[54px] leading-none text-[#eec27a]">{big}<span className="text-[24px] text-[#f5b95e]">{unit}</span></p>
                       <p className="mt-2.5 text-[13px] font-bold uppercase tracking-[0.12em] text-[#f5b95e]">{t}</p>
