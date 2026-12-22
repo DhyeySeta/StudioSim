@@ -33,11 +33,55 @@ function load(): DB {
    failure would show "Saved" while the work is actually lost. */
 function save(db: DB) { localStorage.setItem(KEY, JSON.stringify(db)); }
 const now = () => new Date().toISOString();
-async function hash(pw: string) {
-  try {
-    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pw));
-    return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  } catch { return "local-only"; }
+/* Prototype password hashing, mirroring the hosted version: per-user random
+   salt + PBKDF2-HMAC-SHA-256 (210,000 iterations) via WebCrypto, stored as
+   "pbkdf2-sha256$<iterations>$<saltHex>$<hashHex>". Class-prototype exercise
+   only — there is no StudioSim login, roles demonstrate the workflow, and
+   production authentication must run server-side with bcrypt or Argon2.
+   If WebCrypto is unavailable we fail honestly instead of storing a
+   placeholder/fake hash. Legacy rows hold a bare unsalted SHA-256 hex
+   digest (or the old "local-only" placeholder, which can never verify);
+   a successful legacy check upgrades the row to salted PBKDF2. */
+const PBKDF2_ITERATIONS = 210_000;
+const toHex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+const fromHex = (hex: string) => new Uint8Array((hex.match(/.{2}/g) ?? []).map((h) => parseInt(h, 16)));
+function requireWebCrypto(): SubtleCrypto {
+  if (!globalThis.crypto?.subtle || typeof globalThis.crypto.getRandomValues !== "function")
+    throw new Error("Secure hashing (WebCrypto) is unavailable here, so the password was NOT stored. Try a modern browser over HTTPS or localhost.");
+  return globalThis.crypto.subtle;
+}
+async function hashPassword(password: string): Promise<string> {
+  const subtle = requireWebCrypto();
+  const salt = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(salt);
+  const key = await subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: PBKDF2_ITERATIONS }, key, 256);
+  return `pbkdf2-sha256$${PBKDF2_ITERATIONS}$${toHex(salt)}$${toHex(new Uint8Array(bits))}`;
+}
+const timingSafeEqual = (a: string, b: string) => {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+};
+/** Returns "pbkdf2" | "legacy" on match, null otherwise. */
+async function checkPassword(password: string, stored: string): Promise<"pbkdf2" | "legacy" | null> {
+  const subtle = requireWebCrypto();
+  const parts = stored.split("$");
+  if (parts.length === 4 && parts[0] === "pbkdf2-sha256") {
+    const iterations = Number(parts[1]);
+    if (!Number.isInteger(iterations) || iterations < 1 || iterations > 2_000_000) return null;
+    const key = await subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+    const bits = await subtle.deriveBits(
+      { name: "PBKDF2", hash: "SHA-256", salt: fromHex(parts[2] ?? ""), iterations }, key, 256);
+    return timingSafeEqual(toHex(new Uint8Array(bits)), parts[3] ?? "") ? "pbkdf2" : null;
+  }
+  if (/^[0-9a-f]{64}$/.test(stored)) {
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(password));
+    return timingSafeEqual(toHex(new Uint8Array(digest)), stored) ? "legacy" : null;
+  }
+  return null;
 }
 /* Legacy rows (pre-sceneId) link by name only when exactly one saved set has
    that name; an ambiguous or missing name never guesses. */
@@ -138,9 +182,24 @@ export const api = {
     if (!args.name.trim() || !args.email.includes("@") || args.password.length < 8)
       throw new Error("Name, a valid email and a password of 8+ characters are needed.");
     const db = load();
-    const row: User = { id: db.nextId++, name: args.name.trim(), email: args.email.trim(), role: args.role, passwordHash: await hash(args.password) };
+    const row: User = { id: db.nextId++, name: args.name.trim(), email: args.email.trim(), role: args.role, passwordHash: await hashPassword(args.password) };
     db.users.push(row); save(db);
     return { id: row.id };
+  },
+  /* Prototype check that a password matches a managed user's stored hash;
+     upgrades legacy unsalted hashes on success. Not a login, no session. */
+  async verifyUserPassword(args: { email: string; password: string }) {
+    const db = load();
+    const user = db.users.find((u) => u.email === args.email.trim());
+    if (!user) return { ok: false, upgraded: false, message: "No managed user with that email." };
+    const match = await checkPassword(args.password, user.passwordHash);
+    if (!match) return { ok: false, upgraded: false, message: "Password does not match the stored hash." };
+    if (match === "legacy") {
+      user.passwordHash = await hashPassword(args.password);
+      save(db);
+      return { ok: true, upgraded: true, message: "Password matches — legacy unsalted hash upgraded to salted PBKDF2. (Prototype check, not a login.)" };
+    }
+    return { ok: true, upgraded: false, message: "Password matches the stored salted PBKDF2 hash. (Prototype check, not a login.)" };
   },
   async updateUserRole(args: { id: number; role: "owner" | "reviewer" | "admin" }) {
     const db = load(); const u = db.users.find((x) => x.id === args.id); if (u) u.role = args.role; save(db);

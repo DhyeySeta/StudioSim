@@ -5,8 +5,22 @@ import { api } from "./api";
 // Local/GitHub build: the hosted version gets field metadata and a safe-area
 // scrim from the hosting SDK. Locally these are plain no-ops — all data is
 // stored in localStorage (see src/api.ts), so the app runs fully offline.
-const FIELDS = { saveScene:{name:{}}, resolveShareLink:{token:{}}, addReview:{author:{},text:{}}, addUser:{name:{},email:{},password:{}}, addCatalogItem:{name:{},widthFt:{},depthFt:{}} } as any;
+const FIELDS = { saveScene:{name:{}}, resolveShareLink:{token:{}}, addReview:{author:{},text:{}}, addUser:{name:{},email:{},password:{}}, verifyUserPassword:{email:{},password:{}}, addCatalogItem:{name:{},widthFt:{},depthFt:{}} } as any;
 const SafeAreaTopScrim = (_: { backgroundColor?: string }) => null;
+
+/* CSV export hardening (both exporters share this): every field is quoted,
+   embedded quotes are doubled, and a cell that a spreadsheet could read as a
+   formula — starting with =, +, -, @, |, % (after leading whitespace), tab or
+   carriage return — is neutralised with a leading single quote so Excel /
+   Sheets show it as text instead of executing it. */
+const csvCell = (value: string): string => {
+  const raw = String(value ?? "");
+  const trimmed = raw.replace(/^[\s\uFEFF]+/, "");
+  const safe = /^[=+\-@|%]/.test(trimmed) || /^[\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
+const toCsv = (rows: string[][]): string =>
+  rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
 
 /* ---------------- types & library ---------------- */
 /** True when the viewer asked the OS for reduced motion — JS animations honour it too. */
@@ -1648,7 +1662,7 @@ const FR_TRACE: [string, string, string][] = [
   ["NFR-01", "Usable by a new user in under 10 minutes", "Templates, Demo Set, Help/FAQ, shortcuts panel"],
   ["NFR-02", "Responsive — laptop-first, works on phone", "Resizable panels, mobile panel tabs"],
   ["NFR-03", "Autosave every 30 seconds, recovery copy", "Browser draft + server save, restore banner"],
-  ["NFR-04", "Roles enforced on the server, revocable sharing", "Owner / Reviewer / Administrator, share codes"],
+  ["NFR-04", "Prototype roles + revocable share codes (no StudioSim login)", "Demo role switcher, share codes; server auth = future work"],
 ];
 
 const SHORTCUTS: [string, string][] = [
@@ -6326,6 +6340,7 @@ export function App() {
   const [shareCodeInput, setShareCodeInput] = useState("");
   const [activeShareToken, setActiveShareToken] = useState<string | null>(null);
   const [newUser, setNewUser] = useState({ name: "", email: "", role: "reviewer" as "owner" | "reviewer" | "admin", password: "" });
+  const [verifyPw, setVerifyPw] = useState({ email: "", password: "" });
   const [newCatalog, setNewCatalog] = useState({ name: "", kind: "prop" as Kind, widthFt: 2, depthFt: 2 });
   const [renameDraft, setRenameDraft] = useState<Record<number, string>>({});
   const [notice, setNotice] = useState("");
@@ -6971,7 +6986,7 @@ export function App() {
   });
   const addUserMut = useMutation({
     mutationFn: () => api.addUser(newUser),
-    onSuccess: () => { setNewUser({ name: "", email: "", role: "reviewer", password: "" }); queryClient.invalidateQueries({ queryKey: ["users"] }); flash("User added — password stored only as a hash."); },
+    onSuccess: () => { setNewUser({ name: "", email: "", role: "reviewer", password: "" }); queryClient.invalidateQueries({ queryKey: ["users"] }); flash("User added — password stored as salted PBKDF2 (prototype; no login yet)."); },
     onError: (err) => flash(`Could not add user: ${err instanceof Error ? err.message : "check the fields"}`),
   });
   const addCatalogMut = useMutation({
@@ -7090,7 +7105,7 @@ export function App() {
         subs.map((c) => c.label).join("; ") || "none", s.notes]);
     });
     download(`${scene.name.replace(/\s+/g, "-")}-shot-list.csv`,
-      new Blob([rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\n")], { type: "text/csv" }));
+      new Blob([toCsv(rows)], { type: "text/csv" }));
     flash(`Shot list CSV exported — ${Math.max(0, rows.length - 1)} shot${rows.length === 2 ? "" : "s"} with camera, lens and subjects.`);
   };
 
@@ -7656,6 +7671,12 @@ export function App() {
     "",
     "REQUIREMENT TRACEABILITY",
     ...FR_TRACE.map(([id, what, where]) => `${id}  ${what}  ->  ${where}`),
+    "",
+    "SECURITY (PROTOTYPE - HONEST SCOPE)",
+    "Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work.",
+    "Share codes are 128-bit random and revocable; stored passwords use",
+    "salted PBKDF2 (prototype hashing). Do not call this secure or a",
+    "working login in viva.",
     "",
     "SCOPE",
     "In v1: set builder, lighting + camera simulators, podcast acoustics,",
@@ -8358,7 +8379,7 @@ export function App() {
               <ul className="mt-3 space-y-2 text-[13.5px] leading-relaxed text-[var(--dim)]">
                 {["2D set builder with rooms 2–30 m, height 2–6 m", "Lighting simulator with five classic presets",
                   "Camera simulator — body, lens, focal, aperture, ISO, shutter", "Podcast acoustics and echo score",
-                  "Shot list, storyboard, call sheet PDF, budget", "Owner / Reviewer / Administrator roles, revocable sharing"].map((t) => (
+                  "Shot list, storyboard, call sheet PDF, budget", "Owner / Reviewer / Administrator role workflow (demo switcher), revocable sharing"].map((t) => (
                   <li key={t} className="flex gap-2"><span className="mt-0.5 shrink-0 text-[var(--accent)]"><IconMemo name="check" size={14} /></span>{t}</li>
                 ))}
               </ul>
@@ -8367,7 +8388,7 @@ export function App() {
               <h3 className="ss-kicker text-[var(--accent)]">Future scope</h3>
               <ul className="mt-3 space-y-2 text-[13.5px] leading-relaxed text-[var(--dim)]">
                 {["Cinematic environments — forest, street, rooftop, beach, desert, neon city, rain alley, cafe", "Cinematic Looks — neo-noir, moonlight, teal & orange and more", "Pro editor — Lighting / Scene / Looks panels, Plan / 3D / Frame viewport, transform gizmo", "AI lighting assistant (portrait / podcast / product)",
-                  "Camera-movement playback — dolly, pan, orbit", "Studio booking"].map((t) => (
+                  "Camera-movement playback — dolly, pan, orbit", "Server-side login & authentication (bcrypt/Argon2)", "Studio booking"].map((t) => (
                   <li key={t} className="flex gap-2"><span aria-hidden className="shrink-0 font-mono text-[var(--faint)]">→</span>{t}</li>
                 ))}
               </ul>
@@ -8440,7 +8461,7 @@ export function App() {
           {[["NFR-01 · Performance", "Drag response ≤100 ms with up to 50 objects on the plan."],
             ["NFR-02 · Usability", "A new user builds a basic set within 10 minutes — templates, search, collapsible panels."],
             ["NFR-03 · Reliability", "Autosave every 30 seconds with a browser recovery copy, restored if newer than the server copy."],
-            ["NFR-04 · Security", "Passwords stored as SHA-256 hashes; share codes are 128-bit random and revocable."]].map(([t, d]) => (
+            ["NFR-04 · Security (prototype)", "Share codes are 128-bit random and revocable; passwords use salted PBKDF2. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work."]].map(([t, d]) => (
             <div key={t} className="border-t border-[var(--border)] pt-4">
               <h3 className="font-mono text-[12.5px] font-semibold text-[var(--accent)]">{t}</h3>
               <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--dim)]">{d}</p>
@@ -8483,7 +8504,7 @@ export function App() {
             ["Does my work save automatically?",
              "Yes. Autosave runs every 30 seconds (NFR-03) with a browser recovery copy, plus the server copy once you press Save. If a newer recovery copy exists when you reopen, StudioSim offers to restore it."],
             ["How do sharing and roles work?",
-             "The Owner creates, edits, deletes and shares. Share generates a hard-to-guess code for one set; a Reviewer opening it can view, comment and approve, but not edit. Revoking the code stops it opening immediately. The Administrator manages users and the gear catalog."],
+             "The Owner creates, edits, deletes and shares. Share generates a hard-to-guess code for one set; a Reviewer opening it can view, comment and approve, but not edit. Revoking the code stops it opening immediately. The Administrator manages users and the gear catalog. Honestly scoped: Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work."],
             ["What can I export?",
              "A clean camera Frame PNG (no editor markers), the floor plan as SVG or PNG, a call sheet PDF with date, location, crew, schedule and equipment (FR-05), a storyboard from each camera's real position, the shot list, an equipment and buy-vs-rent budget list, and the scene file itself."],
             ["How does Present to Class work?",
@@ -9108,16 +9129,16 @@ export function App() {
       note: "FR-05 turns planning into deliverables. The storyboard renders every camera's actual frame, the shot list records size, subjects and lens per shot, and the call sheet — date, location, crew, schedule, equipment — exports as a real PDF. The budget estimator also compares buy versus rent prices. This is the document the crew executes, which is where the saved time actually happens." },
     { kicker: "10 · Non-functional requirements", title: "Fast, learnable, safe", tag: "NFR-01 → NFR-04",
       caption: "Features impress; non-functional requirements decide whether people trust the tool on a real shoot day.",
-      points: ["NFR-01 Performance — drag response ≤100 ms with up to 50 objects", "NFR-02 Usability — a new user builds a basic set within 10 minutes", "NFR-03 Reliability — autosave every 30 seconds with recovery copy", "NFR-04 Security — hashed passwords, hard-to-guess revocable share links"],
-      note: "Four non-functional requirements. Performance: drag response within a hundred milliseconds at fifty objects. Usability: a new user builds a basic set in ten minutes without training — templates and a quick start help there. Reliability: autosave every thirty seconds with a recovery copy. Security: passwords are hashed, and share links are 128-bit random codes the owner can revoke instantly." },
+      points: ["NFR-01 Performance — drag response ≤100 ms with up to 50 objects", "NFR-02 Usability — a new user builds a basic set within 10 minutes", "NFR-03 Reliability — autosave every 30 seconds with recovery copy", "NFR-04 Security (prototype) — revocable share codes, salted PBKDF2 passwords, no login yet"],
+      note: "Four non-functional requirements. Performance: drag response within a hundred milliseconds at fifty objects. Usability: a new user builds a basic set in ten minutes without training — templates and a quick start help there. Reliability: autosave every thirty seconds with a recovery copy. Security, honestly: this is a local prototype — roles demonstrate the workflow, there is no StudioSim login, and server-side authentication with bcrypt or Argon2 is future work. What does exist: share codes are 128-bit random and revocable, and stored passwords use salted PBKDF2, never plain text." },
     { kicker: "11 · SDLC model", title: "Agile Scrum + Prototyping — chosen, not defaulted", tag: "Software process",
       caption: "A visual simulator cannot be fully specified on paper: users must see the canvas, lighting and field of view before they know what they want. The process has to learn as it builds.",
       points: ["Prototype first validates the riskiest part: usability and realism", "Each sprint ships a usable increment — builder, lighting, camera…", "Umbrella activities throughout: tracking, risk, QA, configuration"],
       note: "For the SDLC model I chose Agile Scrum with Prototyping. Why? Requirements for a visual tool change once users see the prototype, and the biggest risk — usability and realism — must be validated early. Why not Waterfall? It freezes requirements before anyone sees the canvas. Why not Spiral? Its risk-analysis overhead suits huge projects, not a solo build. Six sprints plus a buffer, with umbrella activities running throughout." },
     { kicker: "12 · Architecture & formulas", title: "Simple stack, honest maths", tag: "Design",
       caption: "A React + TypeScript client talks to typed server actions over a relational database — and every preview is a labelled estimate from a real formula, never a fake number.",
-      points: ["Client → typed actions → database with numbered migrations", "Roles enforced on the server, not just hidden in the UI", "Estimates are labelled estimates — no physically-accurate claims"],
-      note: "Architecture is deliberately simple: a React and TypeScript client, typed server actions as the only boundary, and a relational database with numbered migrations. Roles are enforced on the server. The maths is real but honest: field of view from sensor width and focal length, lighting brightness by inverse-square, and echo by the RT60 formula. Every number is labelled an estimate." },
+      points: ["Client → typed actions → database with numbered migrations", "Demo role switcher shows each workflow — it is not access control", "Estimates are labelled estimates — no physically-accurate claims"],
+      note: "Architecture is deliberately simple: a React and TypeScript client, typed server actions as the only boundary, and a relational database with numbered migrations. The role switcher only demonstrates the Owner, Reviewer and Administrator workflows — it is not a login or access control; server-side authentication is future work. The maths is real but honest: field of view from sensor width and focal length, lighting brightness by inverse-square, and echo by the RT60 formula. Every number is labelled an estimate." },
     { kicker: "13 · Risks & mitigation", title: "What could go wrong — and the plan for it", tag: "Risk management",
       caption: "Each risk in Chapter 1 has a probability, an impact, a mitigation and a contingency, reviewed every sprint — not discovered at submission time.",
       points: ["Biggest risk: the preview looks unrealistic → prototype early, label estimates", "Scope creep → backlog priorities; low-priority work is postponed", "Exams and illness → two buffer weeks are already in the plan"],
@@ -9625,15 +9646,15 @@ export function App() {
                   </button>
                 ))}
                 <div className="my-1.5 h-px bg-[var(--border)]" aria-hidden />
-                <label className="flex items-center justify-between gap-2 px-3 py-1.5 text-[13px] font-medium text-[var(--dim)]">Role
-                  <select aria-label="Your role" value={role} className="!min-h-8 py-0.5"
-                    title="Preview a role. The server enforces authority from your signed-in viewer: the Space owner is Owner/Administrator, reviewers reach a set only with a valid share code."
+                <label className="flex items-center justify-between gap-2 px-3 py-1.5 text-[13px] font-medium text-[var(--dim)]">Role (demo)
+                  <select aria-label="Demo role switcher — workflow preview, not access control" value={role} className="!min-h-8 py-0.5"
+                    title="Demo workflow switcher only — not a login or access control. Server-side authentication is future work."
                     onChange={(e) => {
                       const r = e.target.value as "owner" | "reviewer" | "admin";
                       setRole(r); try { localStorage.setItem("cbv-role", r); } catch { /* private mode */ }
-                      flash(r === "reviewer" ? "Reviewer role — view, comment and approve. Only the owner edits."
-                        : r === "admin" ? "Administrator role — manage users and the gear catalog."
-                        : "Owner role — create, edit, delete, share and revoke links.");
+                      flash(r === "reviewer" ? "Demo preview: Reviewer workflow — view, comment and approve."
+                        : r === "admin" ? "Demo preview: Administrator workflow — manage users and the gear catalog."
+                        : "Demo preview: Owner workflow — create, edit, delete, share and revoke links.");
                     }}>
                     <option value="owner">Owner</option>
                     <option value="reviewer">Reviewer</option>
@@ -11889,7 +11910,7 @@ export function App() {
                         [`${i.label} — ${lensById(i.lensId).name}`, "lens", String(i.lensPrice), String(i.lensRent), i.lensOwnRent],
                       ] : [[i.label, i.kind, String(i.price), String(i.rentPrice), i.ownRent]])];
                   download(`${scene.name.replace(/\s+/g, "-")}-equipment.csv`,
-                    new Blob([rows.map((r) => r.map((c) => `"${c}"`).join(",")).join("\n")], { type: "text/csv" }));
+                    new Blob([toCsv(rows)], { type: "text/csv" }));
                 }}>Download equipment CSV</button>
               </div>
             )}
@@ -11930,9 +11951,9 @@ export function App() {
               <div className="space-y-3 text-[13.5px]">
                 <p className="text-[var(--dim)]">
                   Owner shares, Reviewer (client or studio owner) views, comments and approves —
-                  only the owner edits, and simultaneous editing is excluded in v1. Share codes are
+                  only the owner edits in the workflow, and simultaneous editing is excluded in v1. Share codes are
                   128-bit random values (hard to guess) and can be revoked; a revoked code no longer
-                  opens the set. User passwords are stored only as hashes.
+                  opens the set. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work.
                 </p>
                 <div className="rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-4">
                   <div className="flex flex-wrap items-center gap-2">
@@ -12070,7 +12091,7 @@ export function App() {
                           ["NFR-01", "Drag response ≤100 ms with up to 50 objects", "High", "Checks tab counts objects against the 50-object target"],
                           ["NFR-02", "New user creates a basic set within 10 minutes, no training", "Medium", "3-step quick start, templates, search, collapsible panels"],
                           ["NFR-03", "Autosave every 30 seconds; browser recovery copy, restore if newer than server", "High", "30-second autosave; recovery prompt on reopening"],
-                          ["NFR-04", "Passwords hashed; shared links hard to guess and revocable", "High", "Share codes are 128-bit random; revoke stops them opening; passwords stored as SHA-256 hashes"],
+                          ["NFR-04", "Share codes hard to guess and revocable; prototype password hashing", "High", "128-bit random codes, revoke stops them opening; passwords salted PBKDF2 — no login yet, server auth (bcrypt/Argon2) is future work"],
                         ].map(([id, req, pri, where]) => (
                           <tr key={id} className="border-b border-[var(--border)]/60 align-top">
                             <td className="py-1.5 pr-2 font-mono font-bold">{id}</td><td className="py-1.5 pr-2">{req}</td>
@@ -12082,7 +12103,7 @@ export function App() {
                   </div>
                   <p className="mt-2"><strong>Roles.</strong> Owner — create, edit, delete, share, revoke. Reviewer (client / studio owner) —
                     view shared sets, comment, approve. Administrator — manage user accounts and the gear catalog.
-                    Only the owner edits; simultaneous editing is excluded from v1. Switch roles in the ••• menu to try each one.</p>
+                    Only the owner edits in the workflow; simultaneous editing is excluded from v1. The ••• menu role switcher demonstrates each workflow — it is not access control. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work.</p>
                   <p className="mt-1 text-[var(--dim)]"><strong>Clarified ambiguities:</strong> the lighting preview is an approximate
                     estimate, not physically accurate; podcast angle suggestions add wide/close/over-shoulder cameras for the
                     placed speakers; lighting is flagged unbalanced past a 4:1 ratio.</p>
@@ -12099,7 +12120,7 @@ export function App() {
                       <thead><tr className="border-b border-[var(--border)]"><th className="py-1.5 pr-2">Sprint</th><th className="py-1.5 pr-2">Weeks</th><th className="py-1.5 pr-2">Work</th><th className="py-1.5">Deliverable</th></tr></thead>
                       <tbody>
                         {[
-                          ["1", "1–2", "Login, roles, database, gear catalog", "Working login and catalog"],
+                          ["1", "1–2", "Roles (workflow demo), database, gear catalog", "Role workflow + catalog (login = future work)"],
                           ["2", "3–4", "2D set builder, drag-and-drop, templates, save/open/autosave", "Usable set builder"],
                           ["3", "5–6", "Lighting presets, camera body/lens, field of view", "Lighting & camera preview"],
                           ["4", "7–8", "Podcast mode, mic patterns, echo score", "Podcast layout with score"],
@@ -12137,7 +12158,7 @@ export function App() {
                   <h4 className="font-display text-[17px] tracking-[0.03em]">1.5 Scope, feasibility &amp; conclusion</h4>
                   <p className="mt-1"><strong>Included:</strong> set builder, lighting &amp; camera simulators, podcast mode, shot list,
                     call sheet, budget estimator, sharing &amp; comments. <strong>Excluded from v1 (future scope):</strong> 3D preview,
-                    studio booking, AI lighting suggestions, simultaneous editing.</p>
+                    studio booking, AI lighting suggestions, simultaneous editing, server-side login/authentication (bcrypt/Argon2).</p>
                   <p className="mt-1 text-[var(--dim)]"><strong className="text-[var(--text)]">Future-scope prototype (demo):</strong> the
                     Next Level Studio and Present mode prototype that future scope — 3D orbit preview, AI lighting
                     suggestions, camera-movement playback and a cinematic class presentation — clearly labelled
@@ -12154,15 +12175,17 @@ export function App() {
               <div className="space-y-5 text-[13.5px]">
                 {role !== "admin" && (
                   <p className="rounded-[4px] bg-amber-50 p-3 text-amber-900">
-                    You are previewing the <strong>{role}</strong> role. The server enforces authority from your signed-in viewer — only the Space owner can manage users, share codes and the catalog, whatever role is previewed here. The Administrator manages user accounts and the gear
-                    catalog — switch Role to <strong>Administrator</strong> in the ••• menu to make changes.
+                    You are previewing the <strong>{role}</strong> workflow. This switcher is a demo, not a login or
+                    access control — switch Role (demo) to <strong>Administrator</strong> in the ••• menu to preview
+                    managing user accounts and the gear catalog. Server-side authentication is future work.
                   </p>
                 )}
                 <section>
                   <h3 className="font-display text-[17px] tracking-[0.03em]">User accounts &amp; roles</h3>
                   <p className="mt-1 text-[var(--dim)]">Project owner: Dhyey V. Seta (ku2407u1042). Passwords are stored only as
-                    SHA-256 hashes and are never shown. Owner edits and shares; Reviewer views, comments and approves;
-                    Administrator manages users and the catalog.</p>
+                    salted PBKDF2 hashes (prototype hashing, never shown) — no login uses them yet; production needs
+                    server-side bcrypt/Argon2. Owner edits and shares; Reviewer views, comments and approves;
+                    Administrator manages users and the catalog. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work.</p>
                   <div className="mt-2 space-y-1.5">
                     {usersQuery.isPending && <p className="text-[var(--dim)]">Loading users…</p>}
                     {usersQuery.data?.users.length === 0 && <p className="text-[var(--dim)]">No managed users yet — add a reviewer or administrator below.</p>}
@@ -12201,12 +12224,32 @@ export function App() {
                       onChange={(e) => setNewUser({ ...newUser, role: e.target.value as "owner" | "reviewer" | "admin" })}>
                       <option value="owner">Owner</option><option value="reviewer">Reviewer</option><option value="admin">Administrator</option>
                     </select>
-                    <input {...FIELDS.addUser.password} aria-label="New user password" type="password" placeholder="Password (min 8 chars, stored hashed)"
+                    <input {...FIELDS.addUser.password} aria-label="New user password" type="password" placeholder="Password (min 8 chars, salted PBKDF2 prototype hash)"
                       value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} />
                   </div>
                   <button type="button" className={`${btnActive} mt-2`}
                     disabled={role !== "admin" || !newUser.name.trim() || !newUser.email.trim() || newUser.password.length < 8 || addUserMut.isPending}
                     onClick={() => addUserMut.mutate()}>Add user</button>
+                  <div className="mt-4 border-t border-[var(--border)] pt-3">
+                    <p className="font-semibold">Check a stored password (prototype)</p>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--dim)]">Verifies against the salted PBKDF2 hash and upgrades any legacy
+                      unsalted hash on success. This is not a login and creates no session.</p>
+                    <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                      <input {...FIELDS.verifyUserPassword.email} aria-label="Email for password check" placeholder="Email"
+                        value={verifyPw.email} onChange={(e) => setVerifyPw({ ...verifyPw, email: e.target.value })} />
+                      <input {...FIELDS.verifyUserPassword.password} aria-label="Password to check" type="password" placeholder="Password to check"
+                        value={verifyPw.password} onChange={(e) => setVerifyPw({ ...verifyPw, password: e.target.value })} />
+                    </div>
+                    <button type="button" className={`${btn} mt-2`}
+                      disabled={role !== "admin" || !verifyPw.email.trim() || !verifyPw.password}
+                      onClick={async () => {
+                        try {
+                          const r = await api.verifyUserPassword({ email: verifyPw.email.trim(), password: verifyPw.password });
+                          setVerifyPw({ email: verifyPw.email, password: "" });
+                          flash(r.message);
+                        } catch (err) { flash(`Password check failed: ${errText(err, "try again")}`); }
+                      }}>Check password</button>
+                  </div>
                 </section>
                 <section>
                   <h3 className="font-display text-[17px] tracking-[0.03em]">Gear catalog</h3>
@@ -12629,7 +12672,7 @@ export function App() {
                 <p><strong className="text-[var(--text)]">3. Check the frame.</strong> The Viewfinder renders the selected camera’s shot — select a camera and pick its body and lens from the grouped dropdowns (bodies by brand, lenses by type, with search inside — Canon R5, Sony FX3, ARRI ALEXA Mini LF…); mount compatibility, crop factor and focal range drive the cone, frame and exposure. Checks flags crossed 180° lines, empty frames and mis-aimed lights.</p>
                 <p><strong className="text-[var(--text)]">4. Animate it.</strong> Select an actor or camera, press Set Key, scrub the timeline, move it, Set Key again — then Play to preview the move as an animatic.</p>
                 <p><strong className="text-[var(--text)]">5. Take it to set.</strong> Build the Shot List, preview the Storyboard, download the call sheet PDF, and export the floor plan as PNG, the shot list as CSV, or the whole scene as JSON. Autosave runs every 30 seconds; Save keeps named scenes for later.</p>
-                <p><strong className="text-[var(--text)]">Roles &amp; sharing.</strong> Owner edits and shares, Reviewer views/comments/approves, Administrator manages users and the gear catalog (switch Role in the ••• menu). Share codes are hard to guess and revocable. Room length/width run 2–30 m and height 2–6 m, and objects stay inside the room. See <strong className="text-[var(--text)]">Project</strong> for the Chapter 1 approach behind StudioSim.</p>
+                <p><strong className="text-[var(--text)]">Roles &amp; sharing.</strong> Owner edits and shares, Reviewer views/comments/approves, Administrator manages users and the gear catalog (Role (demo) switcher in the ••• menu — a workflow preview, not access control). Share codes are hard to guess and revocable. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work. Room length/width run 2–30 m and height 2–6 m, and objects stay inside the room. See <strong className="text-[var(--text)]">Project</strong> for the Chapter 1 approach behind StudioSim.</p>
                 <p><strong className="text-[var(--text)]">Next Level (Future Scope demo).</strong> Chapter 1 keeps 3D preview and AI lighting in future scope — the <strong className="text-[var(--text)]">Present</strong> button tours the whole product full-screen for a projector (problem → solution → FR-01–FR-05 demo → SDLC → future scope; ←/→ or Space to move, N for speaker notes, F fullscreen, Esc exit), and <strong className="text-[var(--text)]">Next Level Studio</strong> prototypes camera-movement playback (dolly/pan/orbit/actor-walk with REC timecode), a drag-to-orbit 3D preview, an AI lighting assistant for portrait/podcast/product, a before/after lighting slider, live stats and a storyboard poster PDF.</p>
                 <div>
                   <p className="ss-kicker text-[var(--accent)]">Keyboard shortcuts</p>
@@ -12774,7 +12817,7 @@ export function App() {
                     </div>
                   ))}
                   <p className="text-[13px] font-semibold text-[#cbbd9d] sm:col-span-2">
-                    + Administrator manages users, roles and the gear catalog. Only the Owner edits — enforced on the server.</p>
+                    + Administrator manages users, roles and the gear catalog. Roles here demonstrate the workflow — this prototype has no login; server-side authentication is future work.</p>
                 </div>
               );
             case 3: /* Solution flow */
@@ -12932,7 +12975,7 @@ export function App() {
                   {[["≤100", "ms", "NFR-01 · Performance", "Drag response with up to 50 objects on the plan"],
                     ["10", "min", "NFR-02 · Usability", "New user builds a basic set, no training — templates + quick start"],
                     ["30", "sec", "NFR-03 · Reliability", "Autosave + browser recovery copy, restored if newer"],
-                    ["128", "-bit", "NFR-04 · Security", "Random share codes, revocable instantly · passwords hashed"]].map(([big, unit, t, d], i) => (
+                    ["128", "-bit", "NFR-04 · Security", "Random share codes, revocable instantly · prototype hashing, no login"]].map(([big, unit, t, d], i) => (
                     <div key={t} className={`${card} ss-fade-up`} style={{ animationDelay: `${i * 120}ms` }}>
                       <p className="font-display text-[54px] leading-none text-[#eec27a]">{big}<span className="text-[24px] text-[#f5b95e]">{unit}</span></p>
                       <p className="mt-2.5 text-[13px] font-bold uppercase tracking-[0.12em] text-[#f5b95e]">{t}</p>
@@ -12946,7 +12989,7 @@ export function App() {
                 <div className={card}>
                   <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#f5b95e]">6 sprints + buffer · 14 weeks · solo, every role</p>
                   <div className="mt-4 space-y-1.5">
-                    {[["S1", "Wk 1–2", "Login, roles, database, catalog", 14], ["S2", "Wk 3–4", "2D set builder, drag-drop, autosave", 28],
+                    {[["S1", "Wk 1–2", "Roles demo, database, catalog", 14], ["S2", "Wk 3–4", "2D set builder, drag-drop, autosave", 28],
                       ["S3", "Wk 5–6", "Lighting presets, camera/lens, FOV", 42], ["S4", "Wk 7–8", "Podcast mode, mic patterns, echo", 57],
                       ["S5", "Wk 9–10", "Shot list, call sheet, budget", 71], ["S6", "Wk 11–12", "Sharing, approval, testing, release", 86],
                       ["Buffer", "Wk 13–14", "Delays, exams, remaining defects", 100]].map(([sp, wk, work, pct], i) => (
