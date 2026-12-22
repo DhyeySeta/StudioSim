@@ -26,6 +26,12 @@ interface Item {
   /* Real gear model (light/mic) + simulation controls. Optional for old saves. */
   gearId?: string; gain?: number; modifier?: string; lowCut?: boolean;
   outfitColor?: string; outfitStyle?: string; expression?: string; beard?: boolean;
+  /* Lighting Lab (Arcross-style): gel, flash/continuous, solo/mute.
+     Optional so older saved sets load unchanged. */
+  gel?: string; lightMode?: "continuous" | "flash"; flashStops?: number;
+  lightOff?: boolean; solo?: boolean;
+  /* Model pose library (cast only). "auto" = seated at furniture, else standing. */
+  pose?: string;
 }
 interface SceneSettings {
   name: string; length: number; timeOfDay: string; houseLights: boolean;
@@ -36,7 +42,42 @@ interface SceneSettings {
 }
 interface Shot { id: string; cameraId: string; name: string; notes: string; status: string }
 interface Key { t: number; x: number; y: number; rot: number }
-interface Doc { scene: SceneSettings; items: Item[]; shots: Shot[]; keys: Record<string, Key[]> }
+interface Doc { scene: SceneSettings; items: Item[]; shots: Shot[]; keys: Record<string, Key[]>;
+  lightingSlots?: LightingSlots }
+/** One light's full setup inside an A/B comparison slot. Position and aim
+    are part of the setup, so A and B can be genuinely different rigs. */
+interface LightSlotState {
+  id: string; x: number; y: number; rot: number; height: number;
+  intensity: number; tempK: number; power: number;
+  gearId?: string; modifier?: string; gel?: string;
+  lightMode?: "continuous" | "flash"; flashStops?: number;
+  lightOff?: boolean; solo?: boolean; price: number; rentPrice: number;
+}
+interface LightingSlots {
+  active: "A" | "B";
+  A: LightSlotState[] | null;
+  B: LightSlotState[] | null;
+}
+/** Snapshot every light's setup for an A/B slot. */
+function captureLightStates(items: Item[]): LightSlotState[] {
+  return items.filter((i) => i.kind === "light").map((i) => ({
+    id: i.id, x: i.x, y: i.y, rot: i.rot, height: i.height,
+    intensity: i.intensity, tempK: i.tempK, power: i.power,
+    gearId: i.gearId, modifier: i.modifier, gel: i.gel,
+    lightMode: i.lightMode, flashStops: i.flashStops,
+    lightOff: i.lightOff, solo: i.solo, price: i.price, rentPrice: i.rentPrice,
+  }));
+}
+/** Apply a slot's setups onto the current items. Lights added since the
+    slot was captured keep their current setup; deleted lights stay deleted. */
+function applyLightStates(items: Item[], states: LightSlotState[] | null): Item[] {
+  if (!states) return items;
+  const byId = new Map(states.map((st) => [st.id, st]));
+  return items.map((i) => {
+    const st = i.kind === "light" ? byId.get(i.id) : undefined;
+    return st ? { ...i, ...st } : i;
+  });
+}
 
 const KIND_COLOR: Record<Kind, string> = {
   cast: "#e0524a", camera: "#2563eb", light: "#d97706", grip: "#7d7462",
@@ -51,6 +92,18 @@ const HAIR_STYLES = [["short", "Short"], ["long", "Long"], ["bun", "Bun"], ["cur
 const OUTFIT_STYLES = [["shirt", "Shirt"], ["blazer", "Blazer"], ["tee", "T-shirt"],
   ["sweater", "Sweater"], ["dress", "Dress"]] as const;
 const EXPRESSIONS = [["neutral", "Neutral"], ["smile", "Smile"], ["serious", "Serious"]] as const;
+/* Model pose library — drawn in the same editorial figure style; "auto"
+   keeps the original behaviour (seated at furniture, standing otherwise). */
+const POSES = [
+  ["auto", "Auto", "Seated at a chair/sofa/table, standing otherwise"],
+  ["standing", "Standing", "Classic standing portrait stance"],
+  ["seated", "Seated", "Seated even without furniture on the plan"],
+  ["reclining", "Reclining", "Lying / reclined editorial pose"],
+  ["dancing", "Dancing", "Dynamic dance pose, one arm raised"],
+  ["walking", "Walking", "Mid-stride walk cycle"],
+  ["pair", "Pair / couple", "Arm reached toward a partner for two-shots"],
+] as const;
+const poseLabel = (pose?: string) => POSES.find(([v]) => v === pose)?.[1] ?? "Auto";
 interface PersonLook { skin: string; hairStyle: string; hair: string; outfit: string; outfitStyle: string; expression: string; beard: boolean }
 const lookHash = (s: string) => [...s].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
 /* Distinct default looks so Actor A/B, host/guest and the model never match. */
@@ -415,6 +468,63 @@ const MODIFIERS: Record<string, { label: string; mult: number; beam?: number; no
   fresnel: { label: "Fresnel spot", mult: 6, beam: 25, note: "Focused spot, hard edge (estimate; published spot lux in note)" },
   grid: { label: "Grid / barn doors", mult: 0.6, beam: 40, note: "Controls spill (estimate)" },
 };
+/* ---- Lighting Lab: colour gels --------------------------------------
+   CTO/CTB correction gels shift colour temperature by their published
+   mired shift (Lee-style values) and eat light; creative gels tint the
+   light's contribution and transmit only part of the output. Transmission
+   figures are labelled estimates in-app, like the modifier losses. */
+interface GelDef {
+  id: string; label: string; short: string; color: string;
+  transmission: number; mired: number; creative?: boolean;
+}
+const GELS: GelDef[] = [
+  { id: "cto-quarter", label: "¼ CTO — gentle warm", short: "¼ CTO", color: "#ffc98a", transmission: 0.82, mired: 42 },
+  { id: "cto-half", label: "½ CTO — warm", short: "½ CTO", color: "#ffab52", transmission: 0.68, mired: 81 },
+  { id: "cto-full", label: "Full CTO — daylight to tungsten", short: "CTO", color: "#ff8a2a", transmission: 0.52, mired: 159 },
+  { id: "ctb-quarter", label: "¼ CTB — gentle cool", short: "¼ CTB", color: "#cfe4ff", transmission: 0.8, mired: -35 },
+  { id: "ctb-half", label: "½ CTB — cool", short: "½ CTB", color: "#9cc4ff", transmission: 0.64, mired: -68 },
+  { id: "ctb-full", label: "Full CTB — tungsten to daylight", short: "CTB", color: "#6ea8ff", transmission: 0.45, mired: -137 },
+  { id: "red", label: "Red — creative", short: "Red", color: "#e83a30", transmission: 0.35, mired: 0, creative: true },
+  { id: "orange", label: "Orange — creative", short: "Orange", color: "#f2762e", transmission: 0.55, mired: 0, creative: true },
+  { id: "magenta", label: "Magenta — creative", short: "Magenta", color: "#d93a8c", transmission: 0.4, mired: 0, creative: true },
+  { id: "blue", label: "Blue — creative", short: "Blue", color: "#2e5fe8", transmission: 0.35, mired: 0, creative: true },
+  { id: "teal", label: "Teal — creative", short: "Teal", color: "#1fa8a0", transmission: 0.45, mired: 0, creative: true },
+  { id: "green", label: "Green — creative", short: "Green", color: "#3fae4a", transmission: 0.5, mired: 0, creative: true },
+];
+const gelById = (id?: string): GelDef | null => GELS.find((g) => g.id === id) ?? null;
+/** Colour temperature after the gel (mired shift; creative gels keep K). */
+function effTempK(light: Item): number {
+  const gel = gelById(light.gel);
+  if (!gel || gel.mired === 0) return light.tempK;
+  return Math.round(1_000_000 / (1_000_000 / Math.max(1000, light.tempK) + gel.mired));
+}
+/** Fraction of full output this light actually emits: dimmer % in
+    continuous mode, 2^-stops in flash mode, × gel transmission, 0 when
+    muted. Solo is contextual (it mutes the *other* lights) and is applied
+    by callers that can see the whole rig. */
+function lightPower01(light: Item): number {
+  if (light.lightOff) return 0;
+  const base = light.lightMode === "flash"
+    ? Math.pow(2, -Math.min(8, Math.max(0, light.flashStops ?? 2)))
+    : Math.min(100, Math.max(0, light.intensity)) / 100;
+  return base * (gelById(light.gel)?.transmission ?? 1);
+}
+/** Flash power readout the way strobes show it: 1/1 … 1/256, with ⅓-stop
+    steps as e.g. "1/4 −0.3". */
+function flashLabel(stops: number): string {
+  const s = Math.min(8, Math.max(0, stops));
+  const base = Math.floor(s);
+  const frac = s - base;
+  const denom = Math.pow(2, base);
+  return frac < 0.05 ? `1/${denom}` : `1/${denom} −${frac.toFixed(1)}`;
+}
+/** One-line power readout used in lists and plan labels. */
+function lightPowerLabel(light: Item): string {
+  if (light.lightOff) return "off";
+  return light.lightMode === "flash"
+    ? `flash ${flashLabel(light.flashStops ?? 2)}`
+    : `${light.intensity}%`;
+}
 interface MicDef {
   id: string; name: string; brand: string; type: string; pattern: string;
   switchable?: boolean; freq: string; sensDb: number; sensLabel: string;
@@ -772,9 +882,7 @@ const DEFAULT_SCENE: SceneSettings = {
 
 export function normalizeDoc(d: Doc): Doc {
   const scene = clampRoomFt({ ...DEFAULT_SCENE, ...d.scene });
-  return {
-    scene,
-    items: (d.items ?? []).map((i) => {
+  const mappedItems = (d.items ?? []).map((i) => {
       const base: Partial<Item> = {
         power: 200, tempK: 5600, pattern: "cardioid", aperture: 2.8, iso: 800, shutter: 50,
         price: 3000, rentPrice: 400, ownRent: "rent",
@@ -809,9 +917,25 @@ export function normalizeDoc(d: Doc): Doc {
       }
       if (merged.kind === "mic" && merged.gain == null) merged.gain = micById(merged.gearId).recGain;
       return clampInside(merged, scene);
-    }),
+    });
+  /* A/B lighting slots: the items on the plan are always the active slot,
+     so refresh that slot from them; the other slot is kept as saved. */
+  let lightingSlots: LightingSlots | undefined;
+  const rawSlots = d.lightingSlots;
+  if (rawSlots && (rawSlots.active === "A" || rawSlots.active === "B")) {
+    lightingSlots = {
+      active: rawSlots.active,
+      A: Array.isArray(rawSlots.A) ? rawSlots.A : null,
+      B: Array.isArray(rawSlots.B) ? rawSlots.B : null,
+    };
+    lightingSlots[lightingSlots.active] = captureLightStates(mappedItems);
+  }
+  return {
+    scene,
+    items: mappedItems,
     shots: (d.shots ?? []).map((sh) => ({ ...( { status: "planned" } as Partial<Shot>), ...sh }) as Shot),
     keys: d.keys ?? {},
+    ...(lightingSlots ? { lightingSlots } : {}),
   };
 }
 
@@ -1141,7 +1265,8 @@ const bearing = (ax: number, ay: number, bx: number, by: number) =>
   (Math.atan2(bx - ax, -(by - ay)) / D2R + 360) % 360;
 const dist = (a: Item, b: Item) => Math.hypot(a.x - b.x, a.y - b.y);
 /** Chapter 1 lighting estimate: inverse-square falloff, adjusted for aim angle.
- *  lux = published lux @1m × dimmer × beam factor / distance(m)². */
+ *  lux = published lux @1m × output fraction (dimmer % or flash 2^-stops,
+ *  × gel transmission, 0 when muted) × beam factor / distance(m)². */
 const modifierOf = (light: Item) => MODIFIERS[light.modifier ?? "bare"] ?? MODIFIERS.bare!;
 const lightBeamDeg = (light: Item) => {
   const def = lightById(light.gearId); const mod = light.modifier ?? "bare";
@@ -1166,7 +1291,7 @@ function lightLux(light: Item, subject: Item): number {
   const beamFactor = aim <= halfBeam
     ? 1 - 0.35 * (aim / halfBeam) ** 2
     : Math.max(0, 0.65 * Math.cos(Math.min(90, (aim - halfBeam) * 1.6) * D2R));
-  return lightLux1m(light) * (light.intensity / 100) * beamFactor / (dM * dM);
+  return lightLux1m(light) * lightPower01(light) * beamFactor / (dM * dM);
 }
 /** Scene brightness units for preview/score/exposure: lux ÷ 100. */
 function lightContribution(light: Item, subject: Item): number {
@@ -1225,7 +1350,9 @@ function shotSize(cam: Item, subject: Item): string {
      1.0 = head-to-toe exactly fills the frame height. */
   const rel = angleDiff(bearing(cam.x, cam.y, subject.x, subject.y), cam.rot) * D2R;
   const depth = Math.max(1, dist(cam, subject) * Math.cos(rel));
-  const ratio = subject.height / (2 * depth * Math.tan(vfovRad(cam) / 2));
+  const poseH = subject.pose === "reclining" ? subject.height * 0.3
+    : subject.pose === "seated" ? subject.height * 0.66 : subject.height;
+  const ratio = poseH / (2 * depth * Math.tan(vfovRad(cam) / 2));
   if (ratio > 4.5) return "Extreme Close-Up";
   if (ratio > 2.9) return "Close-Up";
   if (ratio > 2.0) return "Medium Close-Up";
@@ -1433,7 +1560,6 @@ function seatContext(it: Item, items: Item[]): SeatContext | null {
   }
   return null;
 }
-const isSeated = (it: Item, items: Item[]): boolean => seatContext(it, items) !== null;
 /** Crown height (ft) when seated: cushion + sitting height (~51% of stature). */
 const seatedCrownFt = (it: Item, seat: SeatContext): number =>
   seat.seatTop + effHeight(it) * 0.51;
@@ -1483,8 +1609,11 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
      low cameras look up, high / drone cameras look down. */
   let pitch = 0.03;
   if (cam && focus) {
-    const seat = seatContext(focus.it, items);
-    const subjH = seat ? seatedCrownFt(focus.it, seat) : effHeight(focus.it);
+    const seat = focus.it.pose && focus.it.pose !== "auto" && focus.it.pose !== "seated"
+      ? null : seatContext(focus.it, items);
+    const subjH = focus.it.pose === "reclining" ? 1.7
+      : seat ? seatedCrownFt(focus.it, seat)
+      : focus.it.pose === "seated" ? effHeight(focus.it) * 0.66 : effHeight(focus.it);
     const frameH = 2 * focus.depth * Math.tan(vfovRad(cam) / 2);
     const ratio = subjH / Math.max(0.5, frameH);
     const aimH = seat ? subjH * 0.8 : subjH * (ratio > 2.4 ? 0.84 : ratio > 1.5 ? 0.74 : ratio > 1.05 ? 0.64 : 0.54);
@@ -1557,11 +1686,15 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
   const ambient = (night ? 0.2 : dusk ? 0.38 : golden ? 0.5 : 0.62)
     + (scene.houseLights ? 0.22 : 0)
     + (!night ? scene.sunIntensity / 100 * 0.18 : 0);
-  const lights = items.filter((i) => i.kind === "light");
+  const allLights = items.filter((i) => i.kind === "light");
+  /* Solo: when any light is soloed, only soloed lights contribute. */
+  const anySolo = allLights.some((l) => l.solo);
+  const lights = anySolo ? allLights.filter((l) => l.solo) : allLights;
   /** Light falling on a plan point: total, camera-space side, backlight
       share, dominant temperature and world direction toward the lights. */
   const lightAt = (x: number, y: number) => {
     let total = 0, side = 0, back = 0, tempW = 0, dirX = 0, dirY = 0;
+    let tintR = 0, tintG = 0, tintB = 0, tintW = 0;
     const probe = { x, y } as Item;
     for (const l of lights) {
       const c = lightContribution(l, probe);
@@ -1571,7 +1704,13 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
       const d = Math.max(1, dist(l, probe));
       side += c * clampN((lr.right - pr.right) / d, -1, 1);
       if (lr.depth > pr.depth + 1) back += c;
-      tempW += c * l.tempK;
+      tempW += c * effTempK(l);
+      const gel = gelById(l.gel);
+      if (gel) {
+        const w = c * (gel.creative ? 0.9 : 0.4);
+        const [gr, gg, gb] = hexRgb(gel.color);
+        tintR += w * gr; tintG += w * gg; tintB += w * gb; tintW += w;
+      }
       dirX += c * (l.x - x) / d; dirY += c * (l.y - y) / d;
     }
     if (!night && scene.sunIntensity > 0) {
@@ -1587,6 +1726,8 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
       total, side: total > 0 ? side / total : 0,
       backShare: total > 0 ? back / total : 0,
       tempK: total > 0 ? tempW / total : 5600,
+      tint: tintW > 0 ? rgbCss(tintR / tintW, tintG / tintW, tintB / tintW) : null,
+      tintShare: total > 0 ? clampN(tintW / total, 0, 1) : 0,
       dirX: dirX / dirLen, dirY: dirY / dirLen,
       bright: clampN(ambient + total * 0.14, 0.3, 1.3),
     };
@@ -1600,8 +1741,10 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
       + (nz > 0 ? 0.55 : 0);
     const f = clampN(ambient * 0.72 + diffuse * clampN(li.total * 0.16, 0, 0.85)
       + (nz > 0 ? 0.12 : 0), 0.22, 1.35);
-    const tinted = mixHex(hex, li.tempK < 4200 ? "#ffb35c" : "#cfe2ff",
-      li.tempK > 4200 && li.tempK < 6400 ? 0 : clampN(li.total * 0.05, 0, 0.2));
+    const tinted = li.tint
+      ? mixHex(hex, li.tint, clampN(li.tintShare * clampN(li.total * 0.14, 0.08, 0.55), 0, 0.55))
+      : mixHex(hex, li.tempK < 4200 ? "#ffb35c" : "#cfe2ff",
+        li.tempK > 4200 && li.tempK < 6400 ? 0 : clampN(li.total * 0.05, 0, 0.2));
     return shade(tinted, f);
   };
   const fogColor = night ? "#141b30" : golden ? "#e8b07a" : dusk ? "#6b5a86" : "#e9dfca";
@@ -1696,9 +1839,19 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
   const renderPerson = (it: Item, ox = 0, oy = 0, scaleH = 1,
     layer: "full" | "forearms" = "full"): ReactNode => {
     /* A walking model stands and strides even if the walk starts at a
-       chair or table — never a seated slide across the floor. */
-    const walking = movingIds?.has(it.id) ?? false;
-    const seat = walking ? null : seatContext(it, items);
+       chair or table — never a seated slide across the floor.
+       Pose library: an explicit pose wins over furniture; "auto" keeps
+       the original seated-at-furniture behaviour. */
+    const pose = it.pose ?? "auto";
+    const walking = (movingIds?.has(it.id) ?? false) || pose === "walking";
+    const seat0 = walking || pose === "standing" || pose === "dancing"
+      || pose === "reclining" || pose === "pair" ? null : seatContext(it, items);
+    /* Seated pose with no chair on the plan: sit at chair height,
+       hands relaxed on thighs. */
+    const seat: SeatContext | null = pose === "seated" && !seat0
+      ? { kind: "chair", seat: null, seatTop: 1.58, anchorX: it.x, anchorY: it.y,
+          support: "lap", table: null, relaxed: false }
+      : seat0;
     const seated = seat !== null;
     const speaking = seated && seat.support === "table"
       && /Host|Guest|Presenter/.test(it.label);
@@ -1731,8 +1884,10 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
     const lipC = mixHex(skin, "#a83e3a", 0.78);
     const li = lightAt(it.x, it.y);
     const lit = (hex: string, extra = 1) => shade(
-      mixHex(hex, li.tempK < 4200 ? "#ffb35c" : "#cfe2ff",
-        li.tempK > 4200 && li.tempK < 6400 ? 0 : clampN(li.total * 0.06, 0, 0.24)),
+      li.tint
+        ? mixHex(hex, li.tint, clampN(li.tintShare * clampN(li.total * 0.16, 0.1, 0.6), 0, 0.6))
+        : mixHex(hex, li.tempK < 4200 ? "#ffb35c" : "#cfe2ff",
+          li.tempK > 4200 && li.tempK < 6400 ? 0 : clampN(li.total * 0.06, 0, 0.24)),
       clampN(li.bright * extra * (1 - li.backShare * 0.38), 0.24, 1.16));
     const shadowSide = li.side >= 0 ? -1 : 1; // key from camera-right → left in shade
     const keySide = -shadowSide;
@@ -1769,7 +1924,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
     const axisDeg = Math.atan2(top.y - base.y, top.x - base.x) / D2R + 90;
     const detail = size > 52, fine = size > 110;
     const rim = li.backShare > 0.25 || li.total > 1.6;
-    const rimColor = li.tempK < 4500 ? "#ffd9a0" : "#d8e8ff";
+    const rimColor = li.tint ?? (li.tempK < 4500 ? "#ffd9a0" : "#d8e8ff");
     const skinLit = lit(skin), skinShadow = lit(skin, 0.8), skinDeep = lit(skin, 0.64);
     const hairLit = lit(hairC, 1.04), hairShadow = lit(hairC, 0.66), hairHi = lit(mixHex(hairC, "#8a6844", 0.45), 1.25);
     /* Beauty-light gradients, unique per person per frame. Soft radial skin
@@ -1835,7 +1990,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
     );
 
     /* High / top-down: head and shoulders dominate, body foreshortens. */
-    if (pitchDeg > 40 && !seated) {
+    if (pitchDeg > 40 && !seated && pose !== "reclining") {
       const c = P(it.x + ox, it.y + oy, z0 + standH * 0.55);
       const rPx = fPx / Math.max(1, toCam(it.x + ox, it.y + oy, z0 + standH * 0.55).d);
       const [fx, fy] = localDir(it.rot, 0, -1);
@@ -1936,7 +2091,12 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
           </g>
         );
       }
-      const hipX = s * 0.05, ankX = profile > 0.6 ? mir * (s > 0 ? 0.058 : -0.046) : s * 0.068;
+      const hipX = s * 0.05;
+      const ankX = pose === "dancing"
+        ? (s > 0 ? 0.175 : -0.055) * (1 - profile * 0.4) + mir * 0.05 * profile
+        : pose === "pair"
+          ? s * 0.016 * (1 - profile) + mir * (s > 0 ? 0.05 : -0.04) * profile
+          : profile > 0.6 ? mir * (s > 0 ? 0.058 : -0.046) : s * 0.068;
       const topY = dress ? hipY + 0.14 : hipY + 0.03;
       const wTop = dress ? 0.03 : 0.046, wBot = dress ? 0.02 : 0.032;
       const swing = walking
@@ -2003,6 +2163,37 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
         handY = ftY(2.0);
         handRot = profile > 0.55 ? mir * 62 : s * 30;
         flat = true;
+      } else if (pose === "dancing") {
+        /* One arm thrown up, the other swept out and bent — mid-move. */
+        if (s > 0) {
+          elX = (shW + 0.085) * (1 - profile * 0.5) + mir * 0.04 * profile;
+          elY = shoY - 0.115;
+          handX = (shW + 0.135) * (1 - profile * 0.5) + mir * 0.07 * profile;
+          handY = shoY - 0.275;
+          handRot = 24;
+        } else {
+          elX = -(shW + 0.105) * (1 - profile * 0.5) + mir * 0.02 * profile;
+          elY = shoY + 0.085;
+          handX = -(shW + 0.045) * (1 - profile * 0.5) + mir * 0.06 * profile;
+          handY = shoY + 0.225;
+          handRot = -28;
+        }
+      } else if (pose === "pair" && s > 0) {
+        /* Reach toward the partner: elbow soft, hand at hip height,
+           ready to hold hands / rest on a waist in a two-shot. */
+        elX = (shW + 0.095) * (1 - profile * 0.45) + mir * 0.05 * profile;
+        elY = -0.605;
+        handX = (shW + 0.195) * (1 - profile * 0.45) + mir * 0.09 * profile;
+        handY = -0.475;
+        handRot = 52;
+        flat = true;
+      } else if (pose === "reclining") {
+        /* Arms settle along the body, elbows gently bent. */
+        elX = s * (shW + 0.045) * (1 - profile * 0.6) + mir * 0.05 * profile;
+        elY = -0.66;
+        handX = s * (shW + 0.02) * (1 - profile * 0.6) + mir * 0.07 * profile;
+        handY = -0.52;
+        handRot = s * 18;
       } else {
         elX = s * (shW + 0.04) * (1 - profile) + mir * 0.078 * profile;
         elY = -0.618;
@@ -2798,7 +2989,10 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
        from the front the breathing and sway carry the life. */
     const leanDeg = seated
       ? (seat.relaxed ? -4.2 : seat.support === "table" ? 3.1 : 1.4) * profile * mir
-      : walking ? 2.6 * profile * mir : 0;
+      : walking ? 2.6 * profile * mir
+      : pose === "dancing" ? -3.2
+      : pose === "pair" ? 2.4
+      : 0;
     const upperBody = (
       <g>
         {/* breathing: chest and shoulders rise and settle */}
@@ -2807,9 +3001,13 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
           {/* weight shift: standing sway, seated micro-shift */}
           {walking
             ? animT("translate", "0 0;0 -0.011;0 0;0 -0.011;0 0", 0.74, 0)
-            : animT("rotate",
-                `${seated ? -0.28 : -0.55} 0 ${hipY};${seated ? 0.28 : 0.55} 0 ${hipY};${seated ? -0.28 : -0.55} 0 ${hipY}`,
-                seated ? 9.2 : 7.4, 0.83)}
+            : pose === "dancing"
+              ? animT("translate", "0 0;0 -0.014;0 0;0 -0.009;0 0", 1.15, 0.3)
+              : pose === "reclining"
+                ? null
+                : animT("rotate",
+                    `${seated ? -0.28 : -0.55} 0 ${hipY};${seated ? 0.28 : 0.55} 0 ${hipY};${seated ? -0.28 : -0.55} 0 ${hipY}`,
+                    seated ? 9.2 : 7.4, 0.83)}
           <g transform={leanDeg ? `rotate(${leanDeg} 0 ${hipY})` : undefined}>
             {longHairBack}
             {arm(shadowSide)}
@@ -2836,6 +3034,20 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
                 {armParts(1).fore}
               </g>
             </g>
+          </g>
+        </g>
+      );
+    }
+    if (pose === "reclining") {
+      /* Lying / reclined: the upright figure rotated to horizontal,
+         head propped slightly, centred on the plan point so the body
+         length reads across the frame. Look, hair and outfit unchanged. */
+      return (
+        <g transform={`translate(${base.x} ${base.y}) rotate(${axisDeg}) scale(${size})`}>
+          {personDefs}
+          <g transform="translate(-0.47 0.02) rotate(78)">
+            {leg(-1)}{leg(1)}
+            {upperBody}
           </g>
         </g>
       );
@@ -2985,7 +3197,10 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
     }
 
     if (it.kind === "light") {
-      const warm = tempColor(it.tempK);
+      const gel = gelById(it.gel);
+      const warm = gel ? gel.color : tempColor(effTempK(it));
+      const eff01 = (anySolo && !it.solo) ? 0 : lightPower01(it);
+      const effPct = eff01 * 100;
       const headZ = z0 + hgt;
       const c = P(it.x, it.y, headZ - 0.55);
       const glowR = pxPerFt(depth) * (L.includes("Practical") ? 1.7 : 2.6);
@@ -2996,7 +3211,8 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
         const [px, py] = localDir(it.rot, 1, 0);
         return quadW([[it.x, it.y, headZ - 0.55],
           [tx + px * 3.2, ty + py * 3.2, 0.4], [tx - px * 3.2, ty - py * 3.2, 0.4]],
-          warm, { opacity: night ? 0.1 : 0.05, stroke: "none" });
+          warm, { opacity: eff01 <= 0 ? 0 : (night ? 0.1 : 0.05) * clampN(eff01 * 1.6, 0.15, 1)
+            + (gel?.creative ? 0.05 * eff01 : 0), stroke: "none" });
       })() : null;
       const stand = L.includes("Practical") ? null : (
         <g>
@@ -3019,7 +3235,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
               stroke="#2b2620" strokeWidth={Math.max(3, rx * 0.16)} />
             <ellipse cx={c.x} cy={c.y} rx={rx} ry={Math.max(rx * 0.92, ry)} fill="none"
               stroke={warm} strokeWidth={Math.max(2, rx * 0.1)}
-              opacity={0.35 + it.intensity / 130} />
+              opacity={0.1 + effPct / 130} />
             <circle cx={c.x} cy={c.y} r={Math.max(2.5, rx * 0.16)} fill="#1d1a16" />
           </g>
         );
@@ -3032,7 +3248,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
               strokeWidth={Math.max(4, pxPerFt(depth) * 0.22)} strokeLinecap="round" />
             <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={warm}
               strokeWidth={Math.max(2.5, pxPerFt(depth) * 0.14)} strokeLinecap="round"
-              opacity={0.4 + it.intensity / 160} />
+              opacity={0.12 + effPct / 160} />
           </g>
         );
       } else if (L.includes("Practical")) {
@@ -3047,7 +3263,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
         head = B({
           color: "#e8e0cc", w: it.w, d: 0.18, z0: Math.max(0.5, headZ - 4.1), z1: headZ - 1.7,
           detail: (face, map) => face === "front" ? (
-            <g>{faceQuad(map, -0.92, 0.06, 0.92, 0.94, it.tempK < 4500 ? "#f0d9a8" : "#f4f1e8")}</g>
+            <g>{faceQuad(map, -0.92, 0.06, 0.92, 0.94, gel ? gel.color : effTempK(it) < 4500 ? "#f0d9a8" : "#f4f1e8")}</g>
           ) : null,
         });
       } else if (L.includes("Fresnel") || L.includes("Spot") || L.includes("HMI")) {
@@ -3057,7 +3273,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
             {sub(0, 0.25, 1.35, 1.7, headZ - 1.25, headZ - 0.05, "#211d18")}
             <circle cx={c.x} cy={c.y} r={r} fill="#14110d" stroke="#3a342c" strokeWidth="2" />
             <circle cx={c.x} cy={c.y} r={r * 0.78} fill={warm}
-              opacity={facingCam ? 0.35 + it.intensity / 150 : 0.12} />
+              opacity={facingCam ? 0.1 + effPct / 150 : 0.08} />
             <circle cx={c.x - r * 0.25} cy={c.y - r * 0.25} r={r * 0.2} fill="#fff7e8" opacity="0.85" />
           </g>
         );
@@ -3071,7 +3287,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
             if (face !== "back") return null; // light faces its aim (−y local)
             return (
               <g>
-                {faceQuad(map, -0.9, 0.08, 0.9, 0.92, warm, facingCam ? 0.3 + it.intensity / 140 : 0.1)}
+                {faceQuad(map, -0.9, 0.08, 0.9, 0.92, warm, facingCam ? 0.12 + effPct / 140 : 0.08)}
                 {soft && [-0.45, 0, 0.45].map((u) => (
                   <g key={u}>{faceLine(map, u, 0.08, u, 0.92, "rgba(60,40,15,0.4)", 1.2)}</g>
                 ))}
@@ -3087,9 +3303,12 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
         <g>
           {beam}
           <circle cx={c.x} cy={c.y} r={glowR} fill={`url(#vf-glow-${uid})`}
-            opacity={(0.14 + it.intensity / 130) * (night ? 1 : 0.55)} />
+            opacity={eff01 <= 0 ? 0 : (0.1 + effPct / 130) * (night ? 1 : 0.55)} />
+          {gel && eff01 > 0 && (
+            <circle cx={c.x} cy={c.y} r={glowR * 0.92} fill={gel.color}
+              opacity={clampN(eff01, 0, 1) * (gel.creative ? 0.34 : 0.16)} pointerEvents="none" />)}
           {stand}{head}
-          {facingCam && it.intensity > 45 && depth > 3 && (
+          {facingCam && effPct > 45 && depth > 3 && (
             <line x1={c.x - glowR * 1.5} y1={c.y} x2={c.x + glowR * 1.5} y2={c.y}
               stroke={warm} strokeWidth="1.6" opacity="0.28" strokeLinecap="round" />
           )}
@@ -3779,6 +3998,8 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
              sit on the surface instead of clipping behind the edge. */
           const tableArms = /Table|Desk/.test(it.label)
             ? items.filter((o) => {
+                if (o.pose && o.pose !== "auto" && o.pose !== "seated") return false;
+                if (movingIds?.has(o.id)) return false;
                 const sc = seatContext(o, items);
                 return sc?.support === "table" && sc.table?.id === it.id;
               })
@@ -3803,10 +4024,14 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
       subjectInfo = `${shotSize(cam, focus.it)} · ${focus.it.label}`;
     }
   }
-  const focusSeat = focus ? seatContext(focus.it, items) : null;
+  const focusSeat = focus && (!focus.it.pose || focus.it.pose === "auto" || focus.it.pose === "seated")
+    ? seatContext(focus.it, items) : null;
   const afPoint = cam && focus
     ? P(focus.it.x, focus.it.y, baseZ(focus.it, items)
-      + (focusSeat ? seatedCrownFt(focus.it, focusSeat) * 0.92 : effHeight(focus.it) * 0.9))
+      + (focus.it.pose === "reclining" ? 1.45
+        : focusSeat ? seatedCrownFt(focus.it, focusSeat) * 0.92
+        : focus.it.pose === "seated" ? effHeight(focus.it) * 0.6
+        : effHeight(focus.it) * 0.9))
     : { x: W / 2, y: H / 2 };
   const afX = clampN(afPoint.x, 60, W - 60), afY = clampN(afPoint.y, 56, H - 64);
   const grainOpacity = !grain || !cam ? 0
@@ -3865,6 +4090,9 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
         <rect width={W} height={H} fill="#ff9a3c" opacity="0.07" pointerEvents="none" />)}
       {cam && keyLight.total > 0.4 && keyLight.tempK > 6600 && (
         <rect width={W} height={H} fill="#7ab2ff" opacity="0.06" pointerEvents="none" />)}
+      {cam && keyLight.tint && keyLight.total > 0.25 && (
+        <rect width={W} height={H} fill={keyLight.tint}
+          opacity={clampN(keyLight.tintShare * 0.16, 0.02, 0.16)} pointerEvents="none" />)}
       {scene.houseLights && <rect width={W} height={H} fill="#fff3d6" opacity="0.08" pointerEvents="none" />}
       {grainOpacity > 0 && (
         <rect width={W} height={H} filter={`url(#vf-grain-${uid})`}
@@ -3888,14 +4116,14 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
           No cast in frame — aim the camera at the action.</text>
       )}
       {guides && cam && (
-        <g stroke="#ffffff" strokeOpacity="0.32" strokeDasharray="4 6" strokeWidth="1">
+        <g data-export-hide="1" stroke="#ffffff" strokeOpacity="0.32" strokeDasharray="4 6" strokeWidth="1">
           <line x1={W / 3} y1="0" x2={W / 3} y2={H} /><line x1={(2 * W) / 3} y1="0" x2={(2 * W) / 3} y2={H} />
           <line x1="0" y1={H / 3} x2={W} y2={H / 3} /><line x1="0" y1={(2 * H) / 3} x2={W} y2={(2 * H) / 3} />
         </g>
       )}
       <rect width={W} height={H} fill={`url(#vf-vig-${uid})`} pointerEvents="none" />
       {cam && (
-        <g pointerEvents="none">
+        <g pointerEvents="none" data-export-hide="1">
           <rect width={W} height={54} fill={`url(#vf-hud-${uid})`} />
           <rect y={H - 54} width={W} height={54} fill={`url(#vf-hud-${uid})`}
             transform={`rotate(180 ${W / 2} ${H - 27})`} />
@@ -3942,7 +4170,8 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
 
 
 /* ---------------- plan item shapes ---------------- */
-function ItemShape({ it, selected, showCones }: { it: Item; selected: boolean; showCones: boolean }) {
+function ItemShape({ it, selected, showCones, dimmed = false }:
+  { it: Item; selected: boolean; showCones: boolean; dimmed?: boolean }) {
   const ink = "#38312a";
   const hw = Math.max(it.w, 1.8) / 2, hh = Math.max(it.h, 1.8) / 2;
   return (
@@ -3962,16 +4191,21 @@ function ItemShape({ it, selected, showCones }: { it: Item; selected: boolean; s
         );
       })()}
       {showCones && it.kind === "light" && (() => {
+        const gel = gelById(it.gel);
+        const eff01 = dimmed ? 0 : lightPower01(it);
         const half = Math.min(80, lightBeamDeg(it) / 2) * D2R;
-        const len = 7 + Math.min(9, Math.sqrt(lightLux1m(it)) / 22) * (0.35 + it.intensity / 130);
+        const len = 7 + Math.min(9, Math.sqrt(lightLux1m(it)) / 22) * (0.35 + eff01 * 0.77);
         const ex = Math.sin(half) * len, ey = -Math.cos(half) * len;
         return (
-        <g pointerEvents="none" opacity={0.25 + it.intensity / 130}>
-          <path d={`M 0 0 L ${-ex} ${ey} Q 0 ${-len * 1.06} ${ex} ${ey} Z`} fill={tempCone(it.tempK)} />
-          <circle r={1.6 + it.intensity / 45} fill={it.tempK > 6200 ? "url(#glow-cool)" : "url(#glow-warm)"}
-            opacity={0.2 + it.intensity / 180} />
-          <line x1="0" y1="0" x2={-ex} y2={ey} stroke="#d97706" strokeOpacity="0.4" strokeWidth="0.06" />
-          <line x1="0" y1="0" x2={ex} y2={ey} stroke="#d97706" strokeOpacity="0.4" strokeWidth="0.06" />
+        <g pointerEvents="none" opacity={eff01 <= 0 ? 0.07 : 0.3 + eff01 * 0.7}>
+          <path d={`M 0 0 L ${-ex} ${ey} Q 0 ${-len * 1.06} ${ex} ${ey} Z`}
+            fill={gel ? gel.color : tempCone(effTempK(it))}
+            opacity={gel ? (gel.creative ? 0.34 : 0.22) : 1} />
+          <circle r={1.6 + eff01 * 2.2}
+            fill={gel ? gel.color : effTempK(it) > 6200 ? "url(#glow-cool)" : "url(#glow-warm)"}
+            opacity={eff01 <= 0 ? 0.05 : gel ? 0.3 : 0.2 + eff01 * 0.55} />
+          <line x1="0" y1="0" x2={-ex} y2={ey} stroke={gel ? gel.color : "#d97706"} strokeOpacity="0.45" strokeWidth="0.06" />
+          <line x1="0" y1="0" x2={ex} y2={ey} stroke={gel ? gel.color : "#d97706"} strokeOpacity="0.45" strokeWidth="0.06" />
         </g>
         );
       })()}
@@ -4121,17 +4355,54 @@ function ItemShape({ it, selected, showCones }: { it: Item; selected: boolean; s
           </g>
         );
       })()}
-      {it.kind === "cast" && (
-        <g>
-          <polygon points={`0,${-it.h / 2 - 0.95} -0.36,${-it.h / 2 - 0.12} 0.36,${-it.h / 2 - 0.12}`} fill={it.color} />
-          <ellipse cx="0" cy="0.28" rx={it.w / 2} ry={it.h / 2.55} fill={it.color} stroke="#7a241d" strokeWidth="0.1" />
-          <ellipse cx="0" cy="0.28" rx={it.w / 2.7} ry={it.h / 3.6} fill="#000" opacity="0.14" />
-          <circle cx="0" cy="-0.18" r={it.w / 3.3} fill="#eec39b" stroke="#8a6a4a" strokeWidth="0.08" />
-          <path d={`M ${-it.w / 3.3} ${-0.2} A ${it.w / 3.3} ${it.w / 3.3} 0 0 1 ${it.w / 3.3} ${-0.2}
-            Q 0 ${-0.52} ${-it.w / 3.3} ${-0.2} Z`} fill="#33241a" />
-          <circle cx="0" cy="-0.18" r={it.w / 3.3 + 0.16} fill="none" stroke="#fffaf0" strokeOpacity="0.65" strokeWidth="0.09" />
-        </g>
-      )}
+      {it.kind === "cast" && (() => {
+        const look = it.label === "Dog" || it.label.includes("Crowd") ? null : personLook(it);
+        const skin = look?.skin ?? "#eec39b", hair = look?.hair ?? "#33241a";
+        const outfit = look?.outfit ?? it.color;
+        const head = (cx: number, cy: number) => (
+          <g>
+            <circle cx={cx} cy={cy} r={it.w / 3.3} fill={skin} stroke="#8a6a4a" strokeWidth="0.08" />
+            <path d={`M ${cx - it.w / 3.3} ${cy - 0.02} A ${it.w / 3.3} ${it.w / 3.3} 0 0 1 ${cx + it.w / 3.3} ${cy - 0.02}
+              Q ${cx} ${cy - 0.34} ${cx - it.w / 3.3} ${cy - 0.02} Z`} fill={hair} />
+          </g>
+        );
+        if (it.pose === "reclining") return (
+          <g>
+            {/* lying body: long footprint along the facing axis, head at front */}
+            <ellipse cx="0" cy="0.55" rx={it.w / 2.6} ry={2.55} fill={outfit} stroke="#7a241d" strokeWidth="0.1" />
+            <ellipse cx="0" cy="0.9" rx={it.w / 3.6} ry={1.7} fill="#000" opacity="0.12" />
+            {head(0, -1.85)}
+            <circle cx={-0.42} cy={2.95} r="0.2" fill="#2a211a" />
+            <circle cx={0.42} cy={2.95} r="0.2" fill="#2a211a" />
+          </g>
+        );
+        return (
+          <g>
+            <polygon points={`0,${-it.h / 2 - 0.95} -0.36,${-it.h / 2 - 0.12} 0.36,${-it.h / 2 - 0.12}`} fill={it.color} />
+            {it.pose === "seated" && (
+              <path d={`M ${-it.w / 2 - 0.25} ${it.h / 2 + 0.15} Q 0 ${it.h / 2 + 0.75} ${it.w / 2 + 0.25} ${it.h / 2 + 0.15}`}
+                fill="none" stroke="#6d5638" strokeWidth="0.34" strokeLinecap="round" />)}
+            {it.pose === "dancing" && (<>
+              <line x1={it.w / 2.4} y1="0.1" x2={it.w / 2 + 0.95} y2="-0.95" stroke={outfit} strokeWidth="0.34" strokeLinecap="round" />
+              <line x1={-it.w / 2.4} y1="0.1" x2={-it.w / 2 - 0.85} y2="0.75" stroke={outfit} strokeWidth="0.34" strokeLinecap="round" />
+              <circle cx={it.w / 2 + 1.05} cy="-1.05" r="0.2" fill={skin} />
+              <circle cx={-it.w / 2 - 0.95} cy="0.85" r="0.2" fill={skin} />
+            </>)}
+            {it.pose === "pair" && (<>
+              <line x1={it.w / 2.4} y1="0.15" x2={it.w / 2 + 1.15} y2="0.35" stroke={outfit} strokeWidth="0.34" strokeLinecap="round" />
+              <circle cx={it.w / 2 + 1.28} cy="0.38" r="0.21" fill={skin} />
+            </>)}
+            {it.pose === "walking" && (<>
+              <ellipse cx="-0.38" cy={it.h / 2 + 0.85} rx="0.2" ry="0.42" fill="#2a211a" opacity="0.75" />
+              <ellipse cx="0.38" cy={it.h / 2 + 1.55} rx="0.2" ry="0.42" fill="#2a211a" opacity="0.45" />
+            </>)}
+            <ellipse cx="0" cy="0.28" rx={it.w / 2} ry={it.h / 2.55} fill={outfit} stroke="#7a241d" strokeWidth="0.1" />
+            <ellipse cx="0" cy="0.28" rx={it.w / 2.7} ry={it.h / 3.6} fill="#000" opacity="0.14" />
+            {head(0, -0.18)}
+            <circle cx="0" cy="-0.18" r={it.w / 3.3 + 0.16} fill="none" stroke="#fffaf0" strokeOpacity="0.65" strokeWidth="0.09" />
+          </g>
+        );
+      })()}
       {it.kind === "camera" && (
         <g>
           <line x1="0" y1={it.h / 3} x2={-it.w / 2 - 0.55} y2={it.h / 2 + 1.05} stroke="#33383f" strokeWidth="0.19" strokeLinecap="round" />
@@ -4156,7 +4427,8 @@ function ItemShape({ it, selected, showCones }: { it: Item; selected: boolean; s
           <rect x={-it.w / 2} y={-it.h / 2} width={it.w} height={it.h} rx="0.26"
             fill="#2b2620" stroke="#8a5a14" strokeWidth="0.11" />
           <rect x={-it.w / 2 + 0.24} y={-it.h / 2 + 0.2} width={it.w - 0.48} height={Math.max(0.22, it.h - 0.4)} rx="0.16"
-            fill={tempColor(it.tempK)} opacity={0.45 + it.intensity / 170} />
+            fill={gelById(it.gel)?.color ?? tempColor(effTempK(it))}
+            opacity={dimmed || it.lightOff ? 0.14 : 0.35 + lightPower01(it) * 0.6} />
           <line x1={-it.w / 2 + 0.24} y1="0" x2={it.w / 2 - 0.24} y2="0" stroke="#b45309" strokeOpacity="0.45" strokeWidth="0.08" />
           <circle cx={it.w / 2 - 0.3} cy={it.h / 2 - 0.02} r="0.16" fill="#ff5a4e" />
           <line x1="0" y1={it.h / 2} x2={-0.55} y2={it.h / 2 + 0.85} stroke="#4a4238" strokeWidth="0.16" strokeLinecap="round" />
@@ -4168,13 +4440,13 @@ function ItemShape({ it, selected, showCones }: { it: Item; selected: boolean; s
             {[-0.3, 0, 0.3].map((f) => <line key={f} x1={it.w * f} y1={-it.h / 2 + 0.18} x2={it.w * f} y2={it.h / 2 - 0.18} stroke="#b45309" strokeOpacity="0.35" strokeWidth="0.07" />)}
           </>}
           {it.label.includes("Ring") && <circle cx="0" cy="-0.15" r={it.w / 2.5} fill="none"
-            stroke={tempColor(it.tempK)} strokeWidth="0.34" opacity={0.55 + it.intensity / 220} />}
+            stroke={gelById(it.gel)?.color ?? tempColor(effTempK(it))} strokeWidth="0.34" opacity={dimmed || it.lightOff ? 0.2 : 0.45 + lightPower01(it) * 0.5} />}
           {it.label.includes("Tube") && <rect x={-it.w / 2 + 0.3} y="-0.17" width={it.w - 0.6} height="0.34" rx="0.17"
-            fill="#fff7e8" opacity={0.6 + it.intensity / 250} />}
+            fill={gelById(it.gel)?.color ?? "#fff7e8"} opacity={dimmed || it.lightOff ? 0.25 : 0.5 + lightPower01(it) * 0.45} />}
           {(it.label.includes("Fresnel") || it.label.includes("Spot") || it.label.includes("HMI")) && <>
             <polygon points={`${-it.w / 2},${-it.h / 2} ${-it.w / 2 - 0.55},${-it.h / 2 - 0.75} ${-it.w / 4},${-it.h / 2 - 0.4}`} fill="#241f1a" />
             <polygon points={`${it.w / 2},${-it.h / 2} ${it.w / 2 + 0.55},${-it.h / 2 - 0.75} ${it.w / 4},${-it.h / 2 - 0.4}`} fill="#241f1a" />
-            <circle cx="0" cy="0" r={Math.min(it.w, it.h) / 3.1} fill={tempColor(it.tempK)} opacity={0.5 + it.intensity / 200} />
+            <circle cx="0" cy="0" r={Math.min(it.w, it.h) / 3.1} fill={gelById(it.gel)?.color ?? tempColor(effTempK(it))} opacity={dimmed || it.lightOff ? 0.18 : 0.4 + lightPower01(it) * 0.55} />
           </>}
           {it.label.includes("Practical") && <>
             <circle r={it.w / 2.6} fill="#f2d8a0" stroke="#b45309" strokeOpacity="0.5" strokeWidth="0.09" />
@@ -4185,6 +4457,21 @@ function ItemShape({ it, selected, showCones }: { it: Item; selected: boolean; s
               stroke="#d5c8a9" strokeWidth="0.12" />))}
         </g>
       )}
+      {it.kind === "light" && (it.solo || it.lightOff || dimmed || it.gel) && (() => {
+        const parts = [
+          it.lightOff ? "OFF" : dimmed ? "MUTED BY SOLO" : it.solo ? "SOLO" : null,
+          gelById(it.gel)?.short ?? null,
+        ].filter(Boolean).join(" · ");
+        const w = Math.max(2.2, parts.length * 0.52 + 0.7);
+        return (
+          <g pointerEvents="none" transform={`rotate(${-it.rot} 0 ${it.h / 2 + 1.71})`}>
+            <rect x={-w / 2} y={it.h / 2 + 1.12} width={w} height={1.18} rx="0.18"
+              fill={it.solo && !it.lightOff ? "#96450a" : "#2c2618"} opacity="0.92" />
+            <text x="0" y={it.h / 2 + 1.94} textAnchor="middle" fontSize="0.82" fontWeight="700"
+              fill="#fff7e8" fontFamily="var(--font-mono)">{parts}</text>
+          </g>
+        );
+      })()}
       {it.kind === "backdrop" && (
         <g>
           <rect x={-it.w / 2} y={-it.h / 2} width={it.w} height={it.h} rx="0.28"
@@ -4237,7 +4524,7 @@ function ItemShape({ it, selected, showCones }: { it: Item; selected: boolean; s
         </g>
       )}
       {selected && (
-        <g pointerEvents="none">
+        <g pointerEvents="none" data-export-hide="1">
           <rect x={-hw - 0.5} y={-hh - 0.5} width={(hw + 0.5) * 2} height={(hh + 0.5) * 2}
             fill="none" stroke="#d97706" strokeWidth="0.14" strokeDasharray="0.6 0.38" rx="0.5" />
           {([[-1, -1], [1, -1], [-1, 1], [1, 1]] as const).map(([sx, sy], i) => (
@@ -4248,7 +4535,7 @@ function ItemShape({ it, selected, showCones }: { it: Item; selected: boolean; s
         </g>
       )}
       {selected && (
-        <g>
+        <g data-export-hide="1">
           <circle data-rotate-handle="1" cx="0" cy={-hh - 2.5} r="0.92"
             fill="#b45309" stroke="#fff7e8" strokeWidth="0.16" style={{ cursor: "grab" }} />
           <text x="0" y={-hh - 2.14} textAnchor="middle" fontSize="1.15" fontWeight="700" fill="#fff7e8" pointerEvents="none">↻</text>
@@ -4280,7 +4567,11 @@ function layoutLabels(items: Item[], selectedId: string | null,
   const ordered = [...labelled].sort((a, b) => priority(a) - priority(b) || b.label.length - a.label.length);
   const placed: PlacedLabel[] = [];
   for (const it of ordered) {
-    const sub = it.kind === "camera" ? `${lensById(it.lensId).short} @ ${it.focal}mm` : null;
+    const sub = it.kind === "camera" ? `${lensById(it.lensId).short} @ ${it.focal}mm`
+      : it.kind === "light" ? [lightPowerLabel(it), gelById(it.gel)?.short,
+          it.solo ? "SOLO" : null].filter(Boolean).join(" · ")
+      : it.kind === "cast" && it.pose && it.pose !== "auto" ? poseLabel(it.pose)
+      : null;
     const textW = Math.max(it.label.length * 0.52, (sub?.length ?? 0) * 0.46);
     const w = textW + 1.4, h = sub ? 2.2 : 1.38;
     const box = aabb(it);
@@ -4409,9 +4700,11 @@ function MiniPlan({ doc: d }: { doc: Doc }) {
       ))}
       <rect x={-sc.roomL / 2} y={-sc.roomW / 2} width={sc.roomL} height={sc.roomW}
         fill="#fffdf4" fillOpacity="0.6" stroke="#4a4234" strokeWidth="0.28" rx="0.35" />
-      {its.filter((i) => i.kind === "light").map((l) => (
+      {its.filter((i) => i.kind === "light"
+        && !(its.some((o) => o.kind === "light" && o.solo) && !i.solo)).map((l) => (
         <circle key={l.id} cx={l.x} cy={l.y} r={3.4 + l.power / 70}
-          fill={l.tempK > 6200 ? "url(#glow-cool)" : "url(#glow-warm)"} opacity={0.3 + l.intensity / 260} />
+          fill={gelById(l.gel)?.color ?? (effTempK(l) > 6200 ? "url(#glow-cool)" : "url(#glow-warm)")}
+          opacity={lightPower01(l) <= 0 ? 0.04 : gelById(l.gel) ? 0.32 : 0.18 + lightPower01(l) * 0.4} />
       ))}
       {sorted.map((it) => <ItemShapeMemo key={it.id} it={it} selected={false} showCones={it.kind === "camera"} />)}
     </svg>
@@ -4602,17 +4895,25 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
     }
     if (it.kind === "cast" && it.label !== "Dog" && !it.label.includes("Crowd")) {
       const look = personLook(it);
-      const walking = anyWalking && (movingIds?.has(it.id) ?? false);
-      const seat = walking ? null : seatContext(it, items);
+      const pose = it.pose ?? "auto";
+      const walking = (anyWalking && (movingIds?.has(it.id) ?? false)) || pose === "walking";
+      const seat0 = walking || pose === "standing" || pose === "dancing"
+        || pose === "reclining" || pose === "pair" ? null : seatContext(it, items);
+      const seat: SeatContext | null = pose === "seated" && !seat0
+        ? { kind: "chair", seat: null, seatTop: 1.58, anchorX: it.x, anchorY: it.y,
+            support: "lap", table: null, relaxed: false }
+        : seat0;
       const seated = seat !== null;
+      const reclining = pose === "reclining";
       const ax = seat ? seat.anchorX : it.x, ay = seat ? seat.anchorY : it.y;
       const f = fwdOf(it), lat = { x: -f.y, y: f.x };
       const standH = effHeight(it);
-      const hipZ = seated ? seat.seatTop + 0.27 : standH * 0.52;
-      const shoZ = seated ? hipZ + standH * 0.305 : standH * 0.822;
-      const crownZ = seated ? seatedCrownFt(it, seat) : standH;
+      const hipZ = reclining ? 0.55 : seated ? seat.seatTop + 0.27 : standH * 0.52;
+      const shoZ = reclining ? 0.95 : seated ? hipZ + standH * 0.305 : standH * 0.822;
+      const crownZ = reclining ? 1.2 : seated ? seatedCrownFt(it, seat) : standH;
       const bob = walking ? Math.abs(Math.sin(walkT * Math.PI / 0.37)) * 0.07 : 0;
-      const leanF = seated ? (seat.relaxed ? -0.22 : seat.support === "table" ? 0.16 : 0.06)
+      const leanF = reclining ? 1.55
+        : seated ? (seat.relaxed ? -0.22 : seat.support === "table" ? 0.16 : 0.06)
         : walking ? 0.12 : 0;
       const joint = (latOff: number, fwdOff: number, z: number) =>
         proj(ax + lat.x * latOff + f.x * fwdOff, ay + lat.y * latOff + f.y * fwdOff, z0 + z);
@@ -4633,11 +4934,17 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
           legsArms.push(limb(hip, knee, pantsC, 0.42, `th${sd}`));
           legsArms.push(limb(knee, ankle, pantsC, 0.3, `sh${sd}`));
           legsArms.push(limb(ankle, toe, "#2a211a", 0.2, `ft${sd}`));
+        } else if (reclining) {
+          /* legs stretched out along the floor, feet at the far end */
+          const ankle = joint(sd * 0.34, -2.45, 0.22);
+          const toe = joint(sd * 0.34, -2.95, 0.14);
+          legsArms.push(limb(hip, ankle, pantsC, 0.36, `lg${sd}`));
+          legsArms.push(limb(ankle, toe, "#2a211a", 0.2, `ft${sd}`));
         } else {
           const phase = walking ? Math.sin(walkT * Math.PI / 0.37 + (sd > 0 ? 0 : Math.PI)) : 0;
           const lift = walking ? Math.max(0, Math.cos(walkT * Math.PI / 0.37 + (sd > 0 ? 0 : Math.PI))) * 0.34 : 0;
-          const ankle = joint(sd * 0.36, phase * 0.85, 0.14 + lift);
-          const toe = joint(sd * 0.36, phase * 0.85 + 0.52, 0.07 + lift * 0.7);
+          const ankle = joint(sd * (pose === "dancing" && sd > 0 ? 0.85 : 0.36), phase * 0.85, 0.14 + lift);
+          const toe = joint(sd * (pose === "dancing" && sd > 0 ? 0.85 : 0.36), phase * 0.85 + 0.52, 0.07 + lift * 0.7);
           legsArms.push(limb(hip, ankle, pantsC, 0.36, `lg${sd}`));
           legsArms.push(limb(ankle, toe, "#2a211a", 0.2, `ft${sd}`));
         }
@@ -4652,6 +4959,15 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
         } else if (seated) {
           elbow = joint(sd * 0.82, -0.02, seat.relaxed ? 2.12 : 2.2);
           handP = joint(sd * 0.48, 1.0, 2.02);
+        } else if (pose === "dancing" && sd > 0) {
+          elbow = joint(1.05, leanF, shoZ + 0.75);
+          handP = joint(1.3, leanF, shoZ + 1.7);
+        } else if (pose === "pair" && sd > 0) {
+          elbow = joint(1.05, leanF + 0.1, shoZ - 1.0);
+          handP = joint(1.75, leanF + 0.15, shoZ - 1.75);
+        } else if (reclining) {
+          elbow = joint(sd * 0.8, leanF - 0.7, 0.55);
+          handP = joint(sd * 0.66, leanF - 1.5, 0.4);
         } else {
           const phase = walking ? Math.sin(walkT * Math.PI / 0.37 + (sd > 0 ? Math.PI : 0)) : 0;
           elbow = joint(sd * 0.78, phase * 0.34, shoZ - 1.05 + bob);
@@ -4668,7 +4984,8 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
       return (
         <g key={it.id}>
           {legsArms}
-          {box(torsoIt, z0 + hipZ - 0.12 + bob, z0 + shoZ + 0.16 + bob, look.outfit)}
+          {box(reclining ? { ...torsoIt, w: 1.18, h: 2.5 } : torsoIt,
+            z0 + hipZ - 0.12 + bob, z0 + shoZ + 0.16 + bob, look.outfit)}
           <circle cx={hairC.sx} cy={hairC.sy} r={Math.max(7, scale * 0.47)} fill={look.hair} />
           <circle cx={headC.sx} cy={headC.sy} r={Math.max(6, scale * 0.42)} fill={look.skin} />
           {label(it, z0 + crownZ + 0.55)}
@@ -4692,13 +5009,15 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
       const lh = effHeight(it);
       const head = proj(it.x, it.y, lh);
       const base = proj(it.x, it.y, 0);
-      const glow = tempColor(it.tempK);
+      const glow = gelById(it.gel)?.color ?? tempColor(effTempK(it));
+      const eff01 = (items.some((o) => o.kind === "light" && o.solo) && !it.solo)
+        ? 0 : lightPower01(it);
       return (
         <g key={it.id}>
-          {cone(it, lh, 9.5, 27, glow, 0.13 + (it.intensity / 100) * 0.13)}
+          {eff01 > 0 && cone(it, lh, 9.5, 27, glow, 0.05 + eff01 * 0.2)}
           <line x1={base.sx} y1={base.sy} x2={head.sx} y2={head.sy} stroke="#3a342c" strokeWidth="3.4" strokeLinecap="round" />
-          <circle cx={head.sx} cy={head.sy} r={Math.max(13, scale * 0.85)} fill={glow} opacity="0.32" />
-          <circle cx={head.sx} cy={head.sy} r={Math.max(7, scale * 0.44)} fill={glow} stroke="#b45309" strokeWidth="2" />
+          <circle cx={head.sx} cy={head.sy} r={Math.max(13, scale * 0.85)} fill={glow} opacity={eff01 <= 0 ? 0.06 : 0.32} />
+          <circle cx={head.sx} cy={head.sy} r={Math.max(7, scale * 0.44)} fill={glow} stroke="#b45309" strokeWidth="2" opacity={eff01 <= 0 ? 0.35 : 1} />
           {label(it, lh + 1.15, "#eec27a")}
         </g>
       );
@@ -4850,7 +5169,8 @@ function BeforeAfter({ cam, items, scene, exposure, movingIds }: {
 }) {
   const [pos, setPos] = useState(50);
   const beforeItems = useMemo(
-    () => items.map((i) => (i.kind === "light" ? { ...i, intensity: 0, power: 0 } : i)), [items]);
+    () => items.map((i) => (i.kind === "light"
+      ? { ...i, intensity: 0, power: 0, lightOff: true, solo: false } : i)), [items]);
   const beforeScene = useMemo(
     () => ({ ...scene, houseLights: false, timeOfDay: scene.timeOfDay === "Day" ? "Dusk" : scene.timeOfDay }), [scene]);
   const baRectRef = useRef<DOMRect | null>(null);
@@ -5090,6 +5410,7 @@ export function App() {
   const [past, setPast] = useState<HistEntry[]>([]);
   const [future, setFuture] = useState<HistEntry[]>([]);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<null | {
     type: "move" | "rotate" | "draw" | "pan"; id?: string;
     startX: number; startY: number; origX: number; origY: number; origRot: number;
@@ -5569,10 +5890,55 @@ export function App() {
     const a = document.createElement("a"); a.href = url; a.download = name; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   };
-  const exportPNG = () => {
-    const svg = svgRef.current; if (!svg) return;
+  /** Clone an SVG for export with editor markers (selection, rotate
+      handle, HUD, thirds grid) and SMIL animation stripped — a clean still. */
+  const cleanSvgClone = (svg: SVGSVGElement): SVGSVGElement => {
     const clone = svg.cloneNode(true) as SVGSVGElement;
     clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    clone.querySelectorAll("[data-export-hide]").forEach((el) => el.remove());
+    clone.querySelectorAll("animate, animateTransform, animateMotion").forEach((el) => el.remove());
+    clone.removeAttribute("class"); clone.removeAttribute("style");
+    return clone;
+  };
+  const svgToPng = (clone: SVGSVGElement, w: number, h: number, bg: string, filename: string) => {
+    clone.setAttribute("width", String(w)); clone.setAttribute("height", String(h));
+    const url = URL.createObjectURL(new Blob(
+      [new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml" }));
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      const ctx = c.getContext("2d"); if (!ctx) return;
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+      c.toBlob((b) => { if (b) download(filename, b); });
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  };
+  /** Camera Frame as a clean PNG — no HUD, grid, AF box or editor markers. */
+  const exportFramePNG = () => {
+    const svg = frameRef.current?.querySelector("svg");
+    if (!svg || !vfCam) { flash("Add a camera first — the Frame export needs a camera preview."); return; }
+    svgToPng(cleanSvgClone(svg as unknown as SVGSVGElement), 1600, 900, "#14100a",
+      `${scene.name.replace(/\s+/g, "-")}-${vfCam.label.replace(/\s+/g, "-")}-frame.png`);
+    flash(`Frame PNG exported from ${vfCam.label} — clean still, no editor markers.`);
+  };
+  /** Floor plan as a scalable SVG (selection markers stripped). */
+  const exportPlanSVG = () => {
+    const svg = svgRef.current; if (!svg) return;
+    const clone = cleanSvgClone(svg);
+    clone.setAttribute("width", "1600"); clone.setAttribute("height", "1035");
+    const bg = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    bg.setAttribute("x", String(vbX)); bg.setAttribute("y", String(vbY));
+    bg.setAttribute("width", String(vbW)); bg.setAttribute("height", String(vbH));
+    bg.setAttribute("fill", "#f2ede2");
+    clone.insertBefore(bg, clone.firstChild);
+    download(`${scene.name.replace(/\s+/g, "-")}-plan.svg`,
+      new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml" }));
+    flash("Floor plan SVG exported — scales cleanly for print and slides.");
+  };
+  const exportPNG = () => {
+    const svg = svgRef.current; if (!svg) return;
+    const clone = cleanSvgClone(svg);
     clone.setAttribute("width", "1600"); clone.setAttribute("height", "1035");
     const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml" }));
     const img = new Image();
@@ -5682,13 +6048,17 @@ export function App() {
 
   /* studio computations */
   const lights = useMemo(() => items.filter((i) => i.kind === "light"), [items]);
+  const anySolo = lights.some((l) => l.solo);
+  /** Lights actually contributing: soloed ones when a solo is active. */
+  const activeLights = useMemo(
+    () => (anySolo ? lights.filter((l) => l.solo) : lights), [lights, anySolo]);
   const mics = useMemo(() => items.filter((i) => i.kind === "mic"), [items]);
   const subject = cast[0] ?? null;
   const lightAtSubject = useMemo(() => subject
-    ? lights.reduce((sum, l) => sum + lightContribution(l, subject), 0)
+    ? activeLights.reduce((sum, l) => sum + lightContribution(l, subject), 0)
       + (scene.timeOfDay === "Day" ? scene.sunIntensity / 8 : scene.timeOfDay === "Night" ? 0.4 : 3)
       + (scene.houseLights ? 2.5 : 0)
-    : 0, [subject, lights, scene.timeOfDay, scene.sunIntensity, scene.houseLights]);
+    : 0, [subject, activeLights, scene.timeOfDay, scene.sunIntensity, scene.houseLights]);
   const exposureStops = (cam: Item) => {
     const evSetting = Math.log2((cam.aperture ** 2) * cam.shutter) - Math.log2(cam.iso / 100);
     const evScene = Math.log2(Math.max(0.05, lightAtSubject) * 22);
@@ -5755,7 +6125,8 @@ export function App() {
       const x = subject.x + dx, y = subject.y + dy;
       const rot = Math.round(bearing(x, y, subject.x, subject.y));
       const existing = items.find((i) => i.label === label);
-      if (existing) return { ...existing, x, y, rot, power, tempK, intensity: 90 };
+      if (existing) return { ...existing, x, y, rot, power, tempK, intensity: 90,
+        gel: undefined, lightMode: "continuous" as const, lightOff: false, solo: false };
       const it = mkItem(findLib(label === "Key Light" ? "Softbox" : label === "Fill Light" ? "Key LED Panel" : "Back / Rim Light"), x, y, rot, label);
       return { ...it, power, tempK, intensity: 90 };
     };
@@ -5768,6 +6139,47 @@ export function App() {
     const labels = new Set(trio.map((t) => t.label));
     setDoc((d) => ({ ...d, items: [...d.items.filter((i) => !labels.has(i.label)), ...trio.map((t) => clampInside(t, d.scene))] }));
     flash(`${preset} lighting applied around ${subject.label}.`);
+  };
+  /* ---- Lighting Lab A/B comparison slots ----
+     Two full lighting setups over the same set. The plan always shows the
+     active slot; switching captures the current setup into its slot and
+     applies the other. First open of an empty slot copies the current
+     setup, so B starts as a clone of A to diverge from. */
+  const activeSlot: "A" | "B" = doc.lightingSlots?.active ?? "A";
+  const switchSlot = (target: "A" | "B") => {
+    if (target === activeSlot) return;
+    if (!canEdit) { flash("Reviewers view the result — only the owner switches lighting setups."); return; }
+    pushHistory(`Lighting setup ${activeSlot} → ${target}`);
+    const current = captureLightStates(items);
+    const slots: LightingSlots = {
+      active: target,
+      A: doc.lightingSlots?.A ?? null,
+      B: doc.lightingSlots?.B ?? null,
+    };
+    slots[activeSlot] = current;
+    const firstOpen = !slots[target];
+    if (firstOpen) slots[target] = current;
+    const applied = applyLightStates(items, slots[target])
+      .map((i) => clampInside(i, scene));
+    setDoc((d) => ({ ...d, items: applied, lightingSlots: slots }));
+    flash(firstOpen
+      ? `Setup ${target} created as a copy of ${activeSlot} — now edit it independently.`
+      : `Setup ${target} active — ${activeSlot} is kept as you left it.`);
+  };
+  const copySlotToOther = () => {
+    if (!canEdit) return;
+    const other: "A" | "B" = activeSlot === "A" ? "B" : "A";
+    pushHistory(`Copy lighting setup ${activeSlot} → ${other}`);
+    const current = captureLightStates(items);
+    const slots: LightingSlots = {
+      active: activeSlot,
+      A: doc.lightingSlots?.A ?? null,
+      B: doc.lightingSlots?.B ?? null,
+    };
+    slots[activeSlot] = current;
+    slots[other] = current;
+    setDoc((d) => ({ ...d, lightingSlots: slots }));
+    flash(`Setup ${other} overwritten with a copy of ${activeSlot}.`);
   };
   const addAngleSuggestions = () => {
     if (!canEdit) return;
@@ -5791,16 +6203,17 @@ export function App() {
   /* ===== Next Level (Future Scope demo) ===== */
   const anglesCovered = useMemo(() => cameras.filter((c) => cast.some((p) => inFrame(c, p))).length, [cameras, cast]);
   const lightingScore = useMemo(() => {
-    if (!lights.length) return 16;
+    const on = activeLights.filter((l) => lightPower01(l) > 0);
+    if (!on.length) return 16;
     const bright = clampN(100 - Math.abs(Math.log2(Math.max(0.15, lightAtSubject) / 7)) * 26, 8, 100);
-    const powers = lights.map((l) => (subject ? Math.max(1, lightLux(l, subject)) : Math.max(1, l.power * l.intensity / 100)));
+    const powers = on.map((l) => (subject ? Math.max(1, lightLux(l, subject)) : Math.max(1, l.power * lightPower01(l))));
     const ratio = Math.max(...powers) / Math.max(1, Math.min(...powers));
     const balance = clampN(106 - ratio * 9, 32, 100);
     const aim = cast.length
-      ? lights.filter((l) => cast.some((c) => Math.abs(angleDiff(bearing(l.x, l.y, c.x, c.y), l.rot)) < 50)).length / lights.length
+      ? on.filter((l) => cast.some((c) => Math.abs(angleDiff(bearing(l.x, l.y, c.x, c.y), l.rot)) < 50)).length / on.length
       : 0.5;
     return Math.round(clampN(bright * 0.45 + balance * 0.3 + aim * 100 * 0.25, 5, 99));
-  }, [lights, lightAtSubject, subject, cast]);
+  }, [activeLights, lightAtSubject, subject, cast]);
   const budgetUsed = equipTotals.buy + equipTotals.rent;
   const budgetPct = scene.budget > 0 ? Math.round((budgetUsed / scene.budget) * 100) : 0;
   const shotCount = shots.length || cameras.length;
@@ -5817,7 +6230,8 @@ export function App() {
       const base = existing ?? mkItem(findLib(rl.lib), x, y, rot, rl.label);
       const ld = lightById(base.gearId);
       return clampInside({ ...base, x, y, rot, power: ld.watts,
-        tempK: Math.min(ld.cctMax, Math.max(ld.cctMin, rl.tempK)), intensity: rl.intensity }, scene);
+        tempK: Math.min(ld.cctMax, Math.max(ld.cctMin, rl.tempK)), intensity: rl.intensity,
+        gel: undefined, lightMode: "continuous" as const, lightOff: false, solo: false }, scene);
     });
     const labels = new Set(placed.map((t) => t.label));
     setDoc((d) => ({ ...d, items: [...d.items.filter((i) => !labels.has(i.label)), ...placed] }));
@@ -6004,7 +6418,8 @@ export function App() {
       const base = existing ?? mkItem(
         findLib(label === "Key Light" ? "Softbox" : label === "Fill Light" ? "Key LED Panel" : "Back / Rim Light"),
         x, y, rot, label);
-      return clampInside({ ...base, x, y, rot, power, tempK, intensity: 92 }, scene);
+      return clampInside({ ...base, x, y, rot, power, tempK, intensity: 92,
+        gel: undefined, lightMode: "continuous" as const, lightOff: false, solo: false }, scene);
     };
     const targets = plan.trio.map(([label, dx, dy, power, tempK]) => place(label, dx, dy, power, tempK));
     const targetIds = new Set(targets.map((t) => t.id));
@@ -6231,7 +6646,8 @@ export function App() {
       if (sides.size > 1) out.push({ level: "warn", text: `180° line crossed: cameras sit on both sides of the ${a.label} ↔ ${b.label} axis. Eyelines will flip in the edit.` });
       else out.push({ level: "ok", text: `180° line respected — all cameras on one side of the ${a.label} ↔ ${b.label} axis.` });
     }
-    items.filter((i) => i.kind === "light").forEach((l) => {
+    items.filter((i) => i.kind === "light" && lightPower01(i) > 0
+      && !(items.some((o) => o.kind === "light" && o.solo) && !i.solo)).forEach((l) => {
       if (cast.length && !cast.some((c) => Math.abs(angleDiff(bearing(l.x, l.y, c.x, c.y), l.rot)) < 50))
         out.push({ level: "warn", text: `${l.label} is not aimed at any cast member.` });
     });
@@ -6239,7 +6655,8 @@ export function App() {
       if (dist(cast[i]!, cast[j]!) < 1.6) out.push({ level: "warn", text: `${cast[i]!.label} and ${cast[j]!.label} are standing on top of each other.` });
     }
     if (shots.length === 0 && cameras.length) out.push({ level: "warn", text: "Shot list is empty — add shots from the Shot List tab." });
-    const ls = items.filter((i) => i.kind === "light");
+    const ls = items.filter((i) => i.kind === "light" && lightPower01(i) > 0
+      && !(items.some((o) => o.kind === "light" && o.solo) && !i.solo));
     if (ls.length >= 2 && cast.length) {
       const luxes = ls.map((l) => Math.max(1, lightLux(l, cast[0]!)));
       const ratio = Math.max(...luxes) / Math.min(...luxes);
@@ -6581,7 +6998,7 @@ export function App() {
             "Drag, move, rotate, duplicate and delete with full undo/redo history, snap and alignment guides, and keyboard shortcuts. Planning only works when changing your mind is free.",
             "Try editing", () => goPage("editor")],
           ["FR-03", "Light it before you rig it", "High priority",
-            "Rembrandt, butterfly, loop, split and three-point presets arrange key, fill and rim around the subject. Per-light power, angle and colour temperature feed an inverse-square brightness estimate and a lighting score that flags imbalance past 4:1.",
+            "Rembrandt, butterfly, loop, split and three-point presets arrange key, fill and rim around the subject. Per-light power, angle and colour temperature feed an inverse-square brightness estimate and a lighting score that flags imbalance past 4:1. The Lighting Lab adds colour gels (¼/½/full CTO & CTB plus creative colours), flash power in stops (1/1–1/256), A/B setup comparison, solo/mute per light, a model pose library, and clean Frame PNG / plan SVG exports.",
             "Open the Studio", () => goPage("editor")],
           ["FR-04", "Know your frame before you rent the lens", "High priority",
             `${BODIES.length} real camera bodies and ${LENSES.length} attachable lenses, mount- and crop-checked. Focal length, aperture, ISO and shutter drive a field-of-view cone computed from sensor width — the preview reframes instantly, so you rent the lens that fits the room.`,
@@ -6646,7 +7063,7 @@ export function App() {
             ["How do camera bodies and lenses work?",
              `Select a camera on the plan, then choose from ${BODIES.length} real bodies and ${LENSES.length} attachable lenses in the dropdowns. Mount compatibility and crop are checked, and field of view is computed from sensor width and focal length — change the focal length and the frame re-composes instantly (FR-04).`],
             ["What do the lighting presets and score mean?",
-             "Rembrandt, butterfly, loop, split and three-point presets place key, fill and rim lights around the subject. Each light's power, angle and colour temperature feed an inverse-square brightness estimate; the lighting score warns when the strongest-to-weakest ratio passes 4:1 (FR-03)."],
+             "Rembrandt, butterfly, loop, split and three-point presets place key, fill and rim lights around the subject. Each light's power, angle and colour temperature feed an inverse-square brightness estimate; the lighting score warns when the strongest-to-weakest ratio passes 4:1 (FR-03). In the Lighting Lab (Studio tab) you can also fit CTO/CTB and creative gels, switch a light to flash power in stops, solo or mute lights, keep two setups in A/B slots, and pose the model — standing, seated, reclining, dancing, walking or pair."],
             ["What is the podcast echo score?",
              "StudioSim estimates reverberation time (RT60) from room volume and surface absorption using the Sabine formula, then scores how echoey the room will sound. Add absorption — curtains, panels, rug — and watch the score improve before you record."],
             ["Does my work save automatically?",
@@ -6654,7 +7071,7 @@ export function App() {
             ["How do sharing and roles work?",
              "The Owner creates, edits, deletes and shares. Share generates a hard-to-guess code for one set; a Reviewer opening it can view, comment and approve, but not edit. Revoking the code stops it opening immediately. The Administrator manages users and the gear catalog."],
             ["What can I export?",
-             "A call sheet PDF with date, location, crew, schedule and equipment (FR-05), a storyboard from each camera's real position, the shot list, an equipment and buy-vs-rent budget list, and the scene file itself."],
+             "A clean camera Frame PNG (no editor markers), the floor plan as SVG or PNG, a call sheet PDF with date, location, crew, schedule and equipment (FR-05), a storyboard from each camera's real position, the shot list, an equipment and buy-vs-rent budget list, and the scene file itself."],
             ["How does Present to Class work?",
              "It opens a 16-slide full-screen narrative — problem, users, solution, live demo mapped to FR-01–FR-05, NFRs, SDLC, risks, future scope, conclusion. Arrow keys or Space move, N toggles speaker notes, F is fullscreen, Esc exits."],
             ["Are the 3D preview and AI lighting part of version 1?",
@@ -6829,7 +7246,7 @@ export function App() {
       note: "FR-02 is editing: drag, move, rotate, duplicate and delete, with undo and redo. This matters because planning only works when changing your mind is free — if every experiment felt permanent, users would stop experimenting. There are snap and alignment guides, plus shortcuts like Control-Z and Control-D. Try the undo and redo buttons here; the plan itself responds live." },
     { kicker: "07 · Live demo — lighting", title: "FR-03 · Light it before you rig it", tag: "FR-03 · High priority",
       caption: "The point: lighting is the most expensive thing to fix on set, so StudioSim previews the look — and scores it — before a single stand is raised.",
-      points: ["Notice — drag the slider — lights off vs your designed look", `Lighting score ${lightingScore}/100 · brightness estimated by the inverse-square law`, "Requirement FR-03 — Rembrandt, butterfly, loop, split, three-point presets"],
+      points: ["Notice — drag the slider — lights off vs your designed look", `Lighting score ${lightingScore}/100 · brightness estimated by the inverse-square law`, "Lighting Lab — gels, flash stops, A/B setups, solo/mute, model poses", "Requirement FR-03 — Rembrandt, butterfly, loop, split, three-point presets"],
       note: "FR-03 is the lighting simulator. Five classic presets — Rembrandt, butterfly, loop, split and three-point — arrange key, fill and rim lights around the subject, and each light has power, angle and colour temperature. Drag this slider: same camera, lights off versus designed. Brightness is estimated with the inverse-square law, and the score warns you if lighting is unbalanced past four-to-one." },
     { kicker: "08 · Live demo — camera & lens", title: "FR-04 · Know your frame before you rent the lens", tag: "FR-04 · High priority",
       caption: "The point: field of view decides whether the shot fits the room. StudioSim computes it from the real body and lens, so the rental decision is evidence-based.",
@@ -7683,7 +8100,7 @@ export function App() {
                 </text>
               </g>
               {axis && (
-                <g pointerEvents="none">
+                <g pointerEvents="none" data-export-hide="1">
                   <line x1={axis[0].x + (axis[0].x - axis[1].x) * 3} y1={axis[0].y + (axis[0].y - axis[1].y) * 3}
                     x2={axis[1].x + (axis[1].x - axis[0].x) * 3} y2={axis[1].y + (axis[1].y - axis[0].y) * 3}
                     stroke="#c0453e" strokeWidth="0.1" strokeDasharray="1.15 0.7" opacity="0.6" />
@@ -7699,24 +8116,26 @@ export function App() {
                   fill={scene.timeOfDay === "Night" ? "#232c4a" : scene.timeOfDay === "Dusk" ? "#6b5a8a"
                     : scene.timeOfDay === "Golden Hour" ? "#f0a860" : "#fff6dd"}
                   opacity={scene.timeOfDay === "Night" ? 0.16 : scene.timeOfDay === "Day" ? 0.05 : 0.11} />
-                {lights.map((l) => (
-                  <circle key={l.id} cx={l.x} cy={l.y} r={3.2 + (l.power / 55) * (l.intensity / 100)}
-                    fill={l.tempK > 6200 ? "url(#glow-cool)" : "url(#glow-warm)"}
-                    opacity={0.25 + (l.intensity / 100) * 0.55} />
+                {activeLights.map((l) => (
+                  <circle key={l.id} cx={l.x} cy={l.y} r={3.2 + (l.power / 55) * lightPower01(l)}
+                    fill={gelById(l.gel)?.color ?? (effTempK(l) > 6200 ? "url(#glow-cool)" : "url(#glow-warm)")}
+                    opacity={lightPower01(l) <= 0 ? 0.04
+                      : gelById(l.gel) ? 0.3 : 0.2 + lightPower01(l) * 0.55} />
                 ))}
                 <rect x={-scene.roomL / 2} y={-scene.roomW / 2} width={scene.roomL} height={scene.roomW} rx="0.35"
                   fill="#fff2cf"
-                  opacity={Math.min(0.17, lights.reduce((a, l) => a + l.power * l.intensity / 100, 0) / 5200
+                  opacity={Math.min(0.17, activeLights.reduce((a, l) => a + l.power * lightPower01(l), 0) / 5200
                     + (scene.houseLights ? 0.05 : 0))} />
               </g>
               {sortedItems.map((it) => (
                 <g key={it.id} className="plan-item" onPointerDown={viewOnly ? undefined : (e) => onItemDown(e, it)}>
                   <title>{it.label}{it.kind === "camera" ? ` — ${bodyById(it.bodyId).name} + ${lensById(it.lensId).short} @ ${it.focal}mm` : ""} (drag to move, R to rotate)</title>
-                  <ItemShapeMemo it={it} selected={it.id === selectedId} showCones={showCones} />
+                  <ItemShapeMemo it={it} selected={it.id === selectedId} showCones={showCones}
+                    dimmed={it.kind === "light" && anySolo && !it.solo} />
                 </g>
               ))}
               {(alignGuides.v.length > 0 || alignGuides.h.length > 0) && (
-                <g pointerEvents="none">
+                <g pointerEvents="none" data-export-hide="1">
                   {alignGuides.v.map((x) => (
                     <line key={`av${x}`} x1={x} y1={vbY} x2={x} y2={vbY + vbH}
                       stroke="#d6336c" strokeWidth="0.09" strokeDasharray="0.55 0.35" opacity="0.85" />
@@ -7860,7 +8279,11 @@ export function App() {
                 </select>
               </div>
               {vfOpen && (<>
-              <div className="mt-2 overflow-hidden rounded-[4px] bg-black shadow-[6px_6px_0_rgba(29,25,18,0.16)] ring-1 ring-black/30">
+              <div ref={frameRef} className="relative mt-2 overflow-hidden rounded-[4px] bg-black shadow-[6px_6px_0_rgba(29,25,18,0.16)] ring-1 ring-black/30">
+                <span aria-label={`Lighting setup ${activeSlot} active`}
+                  className="absolute left-2.5 top-2.5 z-10 rounded-[3px] bg-[#2c2618]/90 px-2.5 py-1 font-mono text-[11px] font-bold tracking-[0.12em] text-[#eec27a] ring-1 ring-[#f5b95e]/50">
+                  SETUP {activeSlot}{anySolo ? " · SOLO" : ""}
+                </span>
                 <ViewfinderMemo cam={vfCam ? (renderedItems.find((i) => i.id === vfCam.id) ?? vfCam) : null}
                   items={renderedItems} scene={scene} dof={dof} guides={guides} grain={grain}
                   exposure={vfCam ? exposureStops(vfCam) : undefined} movingIds={movingIds} />
@@ -7876,6 +8299,26 @@ export function App() {
                 <label className="flex items-center gap-1.5">
                   <input type="checkbox" aria-label="Film grain" checked={grain} onChange={(e) => setGrain(e.target.checked)} /> Film grain
                 </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 px-1 pt-2">
+                <div className="flex overflow-hidden rounded-[3px] bg-[var(--surface2)] p-0.5" role="group" aria-label="Lighting setup A or B">
+                  {(["A", "B"] as const).map((slot) => (
+                    <button key={slot} type="button" aria-pressed={activeSlot === slot}
+                      aria-label={`Lighting setup ${slot}${activeSlot === slot ? " (active)" : ""}`}
+                      className={`rounded-[3px] px-3 py-1 font-mono text-[12px] font-bold ${activeSlot === slot
+                        ? "bg-[#96450a] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                      onClick={() => switchSlot(slot)}>{slot}</button>
+                  ))}
+                </div>
+                <span className="text-[11.5px] font-semibold text-[var(--dim)]">
+                  Setup {activeSlot} live{doc.lightingSlots?.B ? "" : " · B copies A on first open"}
+                </span>
+                <button type="button" className={`${btn} ml-auto !px-2`}
+                  aria-label="Export camera frame as PNG" onClick={exportFramePNG}>
+                  Frame PNG ↓</button>
+                <button type="button" className={`${btn} !px-2`}
+                  aria-label="Export floor plan as SVG" onClick={exportPlanSVG}>
+                  Plan SVG ↓</button>
               </div>
               {vfCam && (
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 py-1.5 text-[12.5px]">
@@ -8114,7 +8557,7 @@ export function App() {
                       <p className="mt-2 text-[12px] text-[var(--dim)]">
                         Exposure {exposureStops(selected) > 0 ? "+" : ""}{exposureStops(selected)} stops
                         {Math.abs(exposureStops(selected)) <= 1 ? " — balanced" : exposureStops(selected) > 0 ? " — overexposed, stop down / add ND" : " — underexposed, open up / add light"}
-                        {subject && <> · ≈{Math.round(lights.reduce((a, l) => a + lightLux(l, subject), 0)).toLocaleString("en-IN")} lux on {subject.label} from {lights.length} light(s)</>}
+                        {subject && <> · ≈{Math.round(activeLights.reduce((a, l) => a + lightLux(l, subject), 0)).toLocaleString("en-IN")} lux on {subject.label} from {activeLights.length} light(s){anySolo ? " (solo)" : ""}</>}
                       </p>
                       {subject && (() => {
                         const focusM = Math.max(0.3, ftToM(dist(selected, subject)));
@@ -8137,8 +8580,13 @@ export function App() {
                   {selected.kind === "light" && (() => {
                     const def = lightById(selected.gearId);
                     const luxHere = subject ? lightLux(selected, subject) : 0;
-                    const totalLux = subject ? lights.reduce((a, l) => a + lightLux(l, subject), 0) : 0;
+                    const totalLux = subject ? activeLights.reduce((a, l) => a + lightLux(l, subject), 0) : 0;
                     const stopsFromFull = selected.intensity > 0 ? Math.log2(selected.intensity / 100) : -Infinity;
+                    const gel = gelById(selected.gel);
+                    const mode = selected.lightMode ?? "continuous";
+                    const flashStops = selected.flashStops ?? 2;
+                    const effK = effTempK(selected);
+                    const mutedBySolo = anySolo && !selected.solo;
                     return (
                     <div className="mt-3.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5 text-[12.5px] font-medium">
                       <div className={`${panelTitle} mb-2`}>Light — real model</div>
@@ -8157,6 +8605,42 @@ export function App() {
                           onChange={(e) => updateItem(selected.id, { modifier: e.target.value })}>
                           {def.modifiers.map((m) => <option key={m} value={m}>{MODIFIERS[m]!.label} — {MODIFIERS[m]!.note}</option>)}
                         </select></label>
+                      <div className={`${panelTitle} mt-4 !text-[var(--dim)]`}>Lighting Lab · setup {activeSlot}</div>
+                      <div className="mt-1.5 flex rounded-[3px] bg-[var(--surface2)] p-1" role="group" aria-label="Light mode">
+                        {([["continuous", "Continuous"], ["flash", "Flash"]] as const).map(([v, l]) => (
+                          <button key={v} type="button" aria-pressed={mode === v} disabled={!canEdit}
+                            aria-label={`${l} mode for ${selected.label}`}
+                            className={`flex-1 rounded-[3px] px-2 py-1.5 text-[12.5px] font-bold disabled:opacity-45 ${mode === v
+                              ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                            onClick={() => updateItem(selected.id, v === "flash"
+                              ? { lightMode: "flash", flashStops: selected.intensity > 0
+                                  ? Math.min(8, Math.round(-Math.log2(selected.intensity / 100) * 3) / 3) : 8 }
+                              : { lightMode: "continuous",
+                                  intensity: Math.round(100 * Math.pow(2, -flashStops)) })}>{l}</button>
+                        ))}
+                      </div>
+                      <div className="mt-2 flex gap-2">
+                        <button type="button" aria-pressed={!!selected.solo} disabled={!canEdit}
+                          aria-label={`Solo ${selected.label}`}
+                          className={`flex-1 rounded-[3px] px-3 py-1.5 text-[12.5px] font-bold ring-1 disabled:opacity-45 ${selected.solo
+                            ? "bg-[#96450a] text-[#fff7e8] ring-transparent"
+                            : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                          onClick={() => updateItem(selected.id, { solo: !selected.solo })}>
+                          {selected.solo ? "Solo on" : "Solo"}</button>
+                        <button type="button" aria-pressed={!!selected.lightOff} disabled={!canEdit}
+                          aria-label={selected.lightOff ? `Turn on ${selected.label}` : `Turn off ${selected.label}`}
+                          className={`flex-1 rounded-[3px] px-3 py-1.5 text-[12.5px] font-bold ring-1 disabled:opacity-45 ${selected.lightOff
+                            ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+                            : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                          onClick={() => updateItem(selected.id, { lightOff: !selected.lightOff })}>
+                          {selected.lightOff ? "Off — tap to turn on" : "Turn off"}</button>
+                      </div>
+                      {(selected.lightOff || mutedBySolo) && (
+                        <p className="mt-1.5 text-[12px] font-semibold text-[var(--accent)]">
+                          {selected.lightOff ? "This light is off — it adds no lux until turned on."
+                            : "Muted by solo — another light is soloed, so this one is not contributing."}
+                        </p>)}
+                      {mode === "continuous" ? (<>
                       <label htmlFor="d-int" className="mt-3 block">Intensity (dimmer) — {selected.intensity}%
                         <span className="font-normal text-[var(--dim)]"> ({selected.intensity === 0 ? "off" : `${stopsFromFull.toFixed(1)} stops from full`})</span></label>
                       <input id="d-int" type="range" min={0} max={100} value={selected.intensity} className="w-full"
@@ -8164,15 +8648,60 @@ export function App() {
                       <div className="flex justify-between font-mono text-[11px] text-[var(--dim)]">
                         <span>0% off</span><span>50% = −1 stop</span><span>100% full</span>
                       </div>
+                      </>) : (<>
+                      <label htmlFor="d-flash" className="mt-3 block">Flash power — {flashLabel(flashStops)}
+                        <span className="font-normal text-[var(--dim)]"> ({flashStops.toFixed(1)} stops below full · ⅓-stop steps)</span></label>
+                      <input id="d-flash" type="range" min={0} max={8} step={1 / 3} value={flashStops} className="w-full"
+                        aria-label="Flash power in stops" onChange={(e) => {
+                          const st = Number(e.target.value);
+                          updateItem(selected.id, { flashStops: st,
+                            intensity: Math.round(100 * Math.pow(2, -st)) });
+                        }} />
+                      <div className="flex justify-between font-mono text-[11px] text-[var(--dim)]">
+                        <span>1/1 full</span><span>1/8</span><span>1/64</span><span>1/256</span>
+                      </div>
+                      <p className="mt-1 text-[12px] font-normal leading-snug text-[var(--dim)]">
+                        Flash fraction drives the same lux / stops / exposure estimate as the dimmer
+                        (fraction of full output). On a real shoot, flash exposure is set by aperture,
+                        ISO and distance — shutter only needs to stay at or below sync speed.
+                      </p>
+                      </>)}
                       <label htmlFor="d-temp" className="mt-3 block">Colour temperature — {selected.tempK}K
                         <span className="font-normal text-[var(--dim)]">
                           {def.cctMin === def.cctMax ? ` (fixed on the ${def.name})` : ` (range ${def.cctMin}–${def.cctMax}K)`}
                           {selected.tempK < 4000 ? " · warm tungsten" : selected.tempK > 6000 ? " · cool daylight" : " · daylight"}
+                          {gel && gel.mired !== 0 ? ` · ${gel.short} gel → ≈${effK.toLocaleString("en-IN")}K effective` : ""}
                         </span></label>
                       <input id="d-temp" type="range" min={def.cctMin} max={def.cctMax} step={100}
                         value={Math.min(def.cctMax, Math.max(def.cctMin, selected.tempK))} className="w-full"
                         disabled={def.cctMin === def.cctMax}
                         aria-label="Colour temperature in kelvin" onChange={(e) => updateItem(selected.id, { tempK: Number(e.target.value) })} />
+                      <div className="mt-3 font-medium">Colour gel
+                        <span className="font-normal text-[var(--dim)]">
+                          {gel ? ` — ${gel.label} · transmits ≈${Math.round(gel.transmission * 100)}% (−${(-Math.log2(gel.transmission)).toFixed(1)} stops, estimate)`
+                            : " — none fitted"}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="Colour gel">
+                        <button type="button" aria-pressed={!gel} disabled={!canEdit}
+                          aria-label="No gel"
+                          className={`rounded-[3px] px-2.5 py-1.5 text-[12px] font-bold ring-1 disabled:opacity-45 ${!gel
+                            ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+                            : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                          onClick={() => updateItem(selected.id, { gel: undefined })}>None</button>
+                        {GELS.map((g) => (
+                          <button key={g.id} type="button" aria-pressed={gel?.id === g.id} disabled={!canEdit}
+                            aria-label={`Gel ${g.label}`} title={g.label}
+                            className={`flex items-center gap-1.5 rounded-[3px] px-2 py-1.5 text-[12px] font-bold ring-1 disabled:opacity-45 ${gel?.id === g.id
+                              ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+                              : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                            onClick={() => updateItem(selected.id, { gel: g.id })}>
+                            <span aria-hidden className="h-3.5 w-3.5 shrink-0 rounded-[2px] ring-1 ring-black/25"
+                              style={{ background: g.color }} />
+                            {g.short}
+                          </button>
+                        ))}
+                      </div>
                       <label htmlFor="d-angle" className="mt-2 block">Aim angle — {selected.rot}°
                         <span className="font-normal text-[var(--dim)]"> · beam {lightBeamDeg(selected)}°</span></label>
                       <input id="d-angle" type="range" min={0} max={359} step={5} value={selected.rot} className="w-full"
@@ -8183,10 +8712,10 @@ export function App() {
                       <div className="mt-3 border-t border-[var(--border)] pt-2.5 leading-snug">
                         {subject ? <>
                           <p><strong>{Math.round(luxHere).toLocaleString("en-IN")} lux</strong> on {subject.label} from this light
-                            <span className="text-[var(--dim)]"> · {ftToM(dist(selected, subject)).toFixed(1)} m away · {Math.round(lightLux1m(selected) * selected.intensity / 100).toLocaleString("en-IN")} lux @1m at {selected.intensity}%</span></p>
+                            <span className="text-[var(--dim)]"> · {ftToM(dist(selected, subject)).toFixed(1)} m away · {Math.round(lightLux1m(selected) * lightPower01(selected)).toLocaleString("en-IN")} lux @1m at {lightPowerLabel(selected)}{gel ? ` through ${gel.short}` : ""}</span></p>
                           <p className="mt-1 text-[var(--dim)]">All lights together: {Math.round(totalLux).toLocaleString("en-IN")} lux on subject
                             {cameras[0] && <> · {cameras[0].label} exposure {exposureStops(cameras[0]) > 0 ? "+" : ""}{exposureStops(cameras[0])} stops at f/{cameras[0].aperture} ISO {cameras[0].iso} 1/{cameras[0].shutter}</>}</p>
-                          <p className="mt-1 font-mono text-[11.5px] text-[var(--dim)]">lux = {lightLux1m(selected).toLocaleString("en-IN")} @1m × {selected.intensity}% × beam factor ÷ distance(m)²</p>
+                          <p className="mt-1 font-mono text-[11.5px] text-[var(--dim)]">lux = {lightLux1m(selected).toLocaleString("en-IN")} @1m × {mode === "flash" ? flashLabel(flashStops) : `${selected.intensity}%`}{gel ? ` × ${Math.round(gel.transmission * 100)}% gel` : ""} × beam factor ÷ distance(m)²</p>
                         </> : <p className="text-[var(--dim)]">Add a subject (cast) to see lux at the subject.</p>}
                         <p className="mt-1.5 text-[var(--dim)]">{def.watts}W · CRI {def.cri} · TLCI {def.tlci} · buy {fmtINR(selected.price)} · rent {fmtINR(selected.rentPrice)}/day (editable in Equipment)</p>
                       </div>
@@ -8285,6 +8814,21 @@ export function App() {
                       <div className={panelTitle}>Model look</div>
                       <p className="mt-1 leading-snug text-[var(--dim)]">
                         Face, hair and wardrobe for {selected.label} — check it in the Frame preview, close-up included.
+                      </p>
+                      <div className="mt-3 font-medium">Pose</div>
+                      <div className="mt-1 flex flex-wrap gap-1.5" role="group" aria-label="Model pose">
+                        {POSES.map(([v, l, hint]) => (
+                          <button key={v} type="button" aria-pressed={(selected.pose ?? "auto") === v}
+                            disabled={!canEdit} aria-label={`Pose ${l}`} title={hint}
+                            className={`rounded-[3px] px-2.5 py-1.5 text-[12.5px] font-bold ring-1 disabled:opacity-45 ${(selected.pose ?? "auto") === v
+                              ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+                              : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                            onClick={() => updateItem(selected.id, { pose: v })}>{l}</button>
+                        ))}
+                      </div>
+                      <p className="mt-1 text-[12px] leading-snug text-[var(--dim)]">
+                        {POSES.find(([v]) => v === (selected.pose ?? "auto"))?.[2]}.
+                        Pose shows in the Frame, floor plan and 3D orbit; look and seating stay as set.
                       </p>
                       {swatches("Skin tone", SKIN_TONES, look.skin,
                         (c) => updateItem(selected.id, { skinTone: c }))}
@@ -8466,6 +9010,79 @@ export function App() {
                       <p className="mt-1 text-[12px] text-[var(--dim)]">Before / after — drag the slider. Same camera, lights off vs your design.</p>
                     </div>
                   </section>
+                  <section className="rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5" aria-label="Lighting Lab">
+                    <div className={panelTitle}>Lighting Lab · gels, flash, A/B, solo</div>
+                    <p className="mt-1 text-[var(--dim)]">
+                      Two setups over the same set — switch instantly and compare in the Frame.
+                      Edits stay in their slot; first open of B copies A.
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      <div className="flex overflow-hidden rounded-[3px] bg-[var(--surface2)] p-1" role="group" aria-label="Lighting setup A or B in Lighting Lab">
+                        {(["A", "B"] as const).map((slot) => (
+                          <button key={slot} type="button" aria-pressed={activeSlot === slot} disabled={!canEdit}
+                            aria-label={`Switch to lighting setup ${slot}`}
+                            className={`rounded-[3px] px-5 py-1.5 font-mono text-[14px] font-bold disabled:opacity-45 ${activeSlot === slot
+                              ? "bg-[#96450a] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                            onClick={() => switchSlot(slot)}>
+                            {slot}{activeSlot === slot ? " · live" : ""}</button>
+                        ))}
+                      </div>
+                      <button type="button" className={btn} disabled={!canEdit}
+                        aria-label={`Copy setup ${activeSlot} over setup ${activeSlot === "A" ? "B" : "A"}`}
+                        onClick={copySlotToOther}>
+                        Copy {activeSlot} → {activeSlot === "A" ? "B" : "A"}</button>
+                    </div>
+                    {lights.length === 0 ? (
+                      <p className="mt-2.5 text-[var(--dim)]">No lights on the plan yet — add one from the Library, then gel it, flash it or solo it here.</p>
+                    ) : (
+                      <ul className="mt-2.5 divide-y divide-[var(--border)]">
+                        {lights.map((l) => {
+                          const gel = gelById(l.gel);
+                          const muted = anySolo && !l.solo;
+                          return (
+                            <li key={l.id} className={`flex items-center gap-2 py-2 ${muted || l.lightOff ? "opacity-55" : ""}`}>
+                              <span aria-hidden className="h-4 w-4 shrink-0 rounded-[2px] ring-1 ring-black/25"
+                                style={{ background: gel ? gel.color : tempColor(effTempK(l)) }} />
+                              <button type="button" className="min-w-0 flex-1 text-left"
+                                aria-label={`Edit ${l.label} in the inspector`}
+                                onClick={() => { setSelectedId(l.id); setRightTab("details"); setMobilePanel("details"); }}>
+                                <span className="block truncate text-[13px] font-bold">{l.label}</span>
+                                <span className="block truncate font-mono text-[11px] text-[var(--dim)]">
+                                  {lightPowerLabel(l)}{gel ? ` · ${gel.short} gel` : ""} · ≈{effTempK(l).toLocaleString("en-IN")}K
+                                  {subject ? ` · ${Math.round(muted ? 0 : lightLux(l, subject)).toLocaleString("en-IN")} lux on ${subject.label}` : ""}
+                                  {l.solo ? " · SOLO" : muted ? " · muted by solo" : ""}
+                                </span>
+                              </button>
+                              <button type="button" aria-pressed={!!l.solo} disabled={!canEdit}
+                                aria-label={`Solo ${l.label} in Lighting Lab`}
+                                className={`shrink-0 rounded-[3px] px-2.5 py-1 text-[12px] font-bold ring-1 disabled:opacity-45 ${l.solo
+                                  ? "bg-[#96450a] text-[#fff7e8] ring-transparent"
+                                  : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                                onClick={() => updateItem(l.id, { solo: !l.solo })}>Solo</button>
+                              <button type="button" aria-pressed={!!l.lightOff} disabled={!canEdit}
+                                aria-label={l.lightOff ? `Turn on ${l.label} in Lighting Lab` : `Turn off ${l.label} in Lighting Lab`}
+                                className={`shrink-0 rounded-[3px] px-2.5 py-1 text-[12px] font-bold ring-1 disabled:opacity-45 ${l.lightOff
+                                  ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+                                  : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                                onClick={() => updateItem(l.id, { lightOff: !l.lightOff })}>
+                                {l.lightOff ? "Off" : "On"}</button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                    <p className="mt-2 text-[12px] leading-snug text-[var(--dim)]">
+                      Select a light to fit a gel (¼/½/full CTO &amp; CTB + creative colours) or
+                      switch continuous % ↔ flash 1/1–1/256. Gel transmission and mired shift
+                      feed lux, stops and the Frame tint. Select a model to change its pose.
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      <button type="button" className={btn} aria-label="Export camera frame as PNG from Lighting Lab"
+                        onClick={exportFramePNG}>Export Frame PNG ↓</button>
+                      <button type="button" className={btn} aria-label="Export floor plan as SVG from Lighting Lab"
+                        onClick={exportPlanSVG}>Export Plan SVG ↓</button>
+                    </div>
+                  </section>
                   <section className="rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5">
                     <div className={panelTitle}>Lighting presets</div>
                     <p className="mt-1 text-[var(--dim)]">Arranges key, fill and rim around {subject ? subject.label : "your subject"} with power and colour temperature.</p>
@@ -8484,7 +9101,7 @@ export function App() {
                         ? " · unbalanced past 4:1" : ""}
                     </p>
                     <p className="mt-1 text-[12px] text-[var(--dim)]">
-                      Estimate: lux at subject = published lux @1m (model + modifier) × dimmer% × beam factor ÷ distance(m)² — inverse-square law.
+                      Estimate: lux at subject = published lux @1m (model + modifier) × output (dimmer % or flash fraction, × gel transmission) × beam factor ÷ distance(m)² — inverse-square law.
                     </p>
                   </section>
                   <section className="rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5">
@@ -8740,6 +9357,8 @@ export function App() {
                   ["New scene…", () => setModal("templates")],
                   ["Save scene", () => { if (canEdit) saveMut.mutate(); setModal(null); }],
                   ["Open saved scene…", () => setModal("saved")],
+                  ["Export camera Frame (PNG, clean)", () => { exportFramePNG(); setModal(null); }],
+                  ["Export floor plan (SVG)", () => { exportPlanSVG(); setModal(null); }],
                   ["Export floor plan (PNG)", () => { exportPNG(); setModal(null); }],
                   ["Export shot list (CSV)", () => { exportCSV(); setModal(null); }],
                   ["Storyboard poster (PDF)", () => { downloadPosterPDF(); setModal(null); }],
