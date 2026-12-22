@@ -7,6 +7,10 @@ import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   base: "./",
   plugins: [react(), tailwindcss()],
+  build: {
+    // Vendor chunk stays cached across app updates; smaller first paint.
+    rollupOptions: { output: { manualChunks: { react: ["react", "react-dom"] } } },
+  },
   server: { port: 5173, open: true },
   preview: { port: 4173, open: true },
 });

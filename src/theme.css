@@ -247,3 +247,39 @@ p { text-wrap: pretty; }
   .card-lift:hover { transform: none; }
   .ss-skeleton { animation: none; }
 }
+
+/* ---- Smoothness pass: motion, scrolling, press feedback ---- */
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 76px; /* anchor jumps clear the sticky nav */
+  scrollbar-gutter: stable; /* no sideways jump when a scrollbar appears */
+}
+body { text-rendering: optimizeLegibility; overscroll-behavior-y: none; }
+.ss-page-scroll { scroll-behavior: smooth; }
+button, a, [role="button"], summary, select, input[type="range"] {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation; /* no double-tap zoom delay on controls */
+}
+button {
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease,
+    opacity 140ms ease, transform 90ms ease, box-shadow 140ms ease;
+}
+button:not(:disabled):active { transform: translateY(1px) scale(0.99); }
+a { transition: color 140ms ease, opacity 140ms ease; }
+/* Animated surfaces composite on the GPU instead of repainting. */
+.ss-pop, .ss-rise, .ss-fade-up, .ss-panel-l, .ss-panel-r, .ss-slide-in, .ss-caption-in {
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+.card-lift { will-change: transform; }
+.plan-item { touch-action: none; }
+input[type="range"]::-webkit-slider-thumb { transition: transform 100ms ease, background-color 120ms ease; }
+input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.25); }
+input[type="range"]::-moz-range-thumb { transition: transform 100ms ease, background-color 120ms ease; }
+input[type="range"]:active::-moz-range-thumb { transform: scale(1.25); }
+img, svg { -webkit-user-drag: none; }
+@media (prefers-reduced-motion: reduce) {
+  html, .ss-page-scroll { scroll-behavior: auto; }
+  button:not(:disabled):active { transform: none; }
+  .card-lift { will-change: auto; }
+}

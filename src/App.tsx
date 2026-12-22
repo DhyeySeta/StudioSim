@@ -4336,7 +4336,7 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false }: {
           dragRef.current = { x: e.clientX, y: e.clientY };
         }}
         onPointerUp={() => { dragRef.current = null; }}
-        onWheel={(e) => setZoom((z) => clampN(z * (e.deltaY < 0 ? 1.09 : 0.92), 0.55, 2.4))}>
+        onWheel={(e) => setZoom((z) => clampN(z * Math.exp(-(e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY) * 0.0016), 0.55, 2.4))}>
         <defs>
           <linearGradient id="orbit-bg" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#2c2110" /><stop offset="100%" stopColor="#171208" />
@@ -4457,9 +4457,10 @@ export function App() {
   // Home scrolls as a page; the editor is a fixed workspace. Reset the shell
   // scroller on every switch so the editor never opens half-scrolled away.
   useEffect(() => {
-    document.querySelector("[data-generated-space-root]")?.scrollTo(0, 0);
-    document.querySelector(".ss-page-scroll")?.scrollTo(0, 0);
-    window.scrollTo(0, 0);
+    const top = { top: 0, left: 0, behavior: "instant" as ScrollBehavior };
+    document.querySelector("[data-generated-space-root]")?.scrollTo(top);
+    document.querySelector(".ss-page-scroll")?.scrollTo(top);
+    window.scrollTo(top);
   }, [screen]);
   const [alignGuides, setAlignGuides] = useState<{ v: number[]; h: number[] }>({ v: [], h: [] });
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -4502,12 +4503,18 @@ export function App() {
   const startPanelResize = (side: "left" | "right") => (e: RPE) => {
     e.preventDefault();
     const startX = e.clientX, startW = side === "left" ? leftW : rightW;
-    const move = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
+    let raf = 0; let lastX = startX;
+    const apply = () => {
+      raf = 0;
+      const dx = lastX - startX;
       if (side === "left") setLeftW(Math.min(440, Math.max(200, startW + dx)));
       else setRightW(Math.min(580, Math.max(300, startW - dx)));
     };
-    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    const move = (ev: PointerEvent) => { lastX = ev.clientX; if (!raf) raf = requestAnimationFrame(apply); };
+    const up = () => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      cancelAnimationFrame(raf); apply(); // land exactly where the pointer stopped
+    };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   };
   const [guides, setGuides] = useState(true);
@@ -4543,13 +4550,18 @@ export function App() {
   }, []);
   /* Sticky nav shrinks once the page scrolls (capture: page scrollers are inner divs). */
   useEffect(() => {
+    let raf = 0; let pendingTop = 0;
     const onScroll = (e: Event) => {
       const t = e.target as HTMLElement | Document;
-      const top = t instanceof Document ? window.scrollY : (t.scrollTop ?? 0);
-      setNavScrolled(top > 28);
+      pendingTop = t instanceof Document ? window.scrollY : (t.scrollTop ?? 0);
+      if (raf) return; // coalesce a burst of scroll events into one frame
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        setNavScrolled((prev) => (prev === pendingTop > 28 ? prev : pendingTop > 28));
+      });
     };
-    document.addEventListener("scroll", onScroll, true);
-    return () => document.removeEventListener("scroll", onScroll, true);
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => { document.removeEventListener("scroll", onScroll, true); cancelAnimationFrame(raf); };
   }, []);
   /* Ctrl/⌘+K opens global search from anywhere, even inside a field. */
   useEffect(() => {
@@ -4808,9 +4820,11 @@ export function App() {
     }
     setSelectedId(null);
   };
-  const onPlanMove = (e: RPE) => {
+  const planMoveRaf = useRef(0);
+  const planMovePending = useRef<{ clientX: number; clientY: number } | null>(null);
+  const applyPlanMove = (coords: { clientX: number; clientY: number }) => {
     const drag = dragRef.current; if (!drag) return;
-    const p = toPlan(e);
+    const p = toPlan(coords);
     drag.moved = true;
     if (drag.type === "move" && drag.id) {
       const moving = items.find((i) => i.id === drag.id);
@@ -4845,11 +4859,30 @@ export function App() {
       setDrawPreview({ x1: drag.startX, y1: drag.startY, x2: snapV(p.x), y2: snapV(p.y) });
     }
   };
+  /* Pointer events can fire faster than the display refreshes; keep only the
+     latest point and apply it once per frame so dragging stays at 60fps. */
+  const onPlanMove = (e: RPE) => {
+    if (!dragRef.current) return;
+    planMovePending.current = { clientX: e.clientX, clientY: e.clientY };
+    if (!planMoveRaf.current) {
+      planMoveRaf.current = requestAnimationFrame(() => {
+        planMoveRaf.current = 0;
+        const c = planMovePending.current; planMovePending.current = null;
+        if (c) applyPlanMove(c);
+      });
+    }
+  };
   const onPlanUp = () => {
+    cancelAnimationFrame(planMoveRaf.current); planMoveRaf.current = 0;
+    const pending = planMovePending.current; planMovePending.current = null;
+    if (pending) applyPlanMove(pending); // final position before the drag ends
     const drag = dragRef.current; dragRef.current = null;
     setAlignGuides({ v: [], h: [] });
     if (drag?.type === "draw" && drawPreview) {
-      const { x1, y1, x2, y2 } = drawPreview;
+      const end = pending ? toPlan(pending) : null;
+      const { x1, y1 } = drawPreview;
+      const x2 = end ? snapV(end.x) : drawPreview.x2;
+      const y2 = end ? snapV(end.y) : drawPreview.y2;
       const len = Math.hypot(x2 - x1, y2 - y1);
       setDrawPreview(null);
       if (len >= 2) {
@@ -7012,7 +7045,8 @@ export function App() {
               onContextMenu={(e) => e.preventDefault()}
               onWheel={(e) => {
                 const p = toPlan(e);
-                const nz = Math.min(3.2, Math.max(0.45, zoom * (e.deltaY < 0 ? 1.12 : 0.89)));
+                const step = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+                const nz = Math.min(3.2, Math.max(0.45, zoom * Math.exp(-step * 0.0016)));
                 // keep the plan point under the cursor fixed while zooming
                 setPan({ x: p.x - (p.x - pan.x) * (zoom / nz), y: p.y - (p.y - pan.y) * (zoom / nz) });
                 setZoom(nz);
