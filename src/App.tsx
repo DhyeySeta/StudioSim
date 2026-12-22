@@ -2984,7 +2984,8 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
                 Q ${s * (headRX - 0.008)} ${shoY + 0.165} ${s * (headRX - 0.02)} ${shoY + 0.135}
                 Q ${s * (headRX - 0.03)} ${shoY + 0.16} ${s * (headRX - 0.032)} ${shoY + 0.09}
                 C ${s * (headRX - 0.02)} ${shoY + 0.04}, ${s * (headRX - 0.026)} ${headCY + 0.01},
-                  ${s * (headRX - 0.016)} ${headCY - headRY * 0.16},
+                  ${s * (headRX - 0.016)} ${headCY - headRY * 0.16}
+                Q ${s * (headRX - 0.006)} ${headCY - headRY * 0.28}
                   ${s * (headRX - 0.001)} ${headCY - headRY * 0.36} Z`}
                 fill={`url(#${gid}-hair)`} opacity={s === shadowSide ? 0.94 : 1} />
               {detail && [0.002, 0.01, 0.018].map((o) => (
@@ -5390,8 +5391,11 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds,
   const anyWalking = (movingIds?.size ?? 0) > 0 && !prefersReducedMotion();
   useEffect(() => {
     if (!anyWalking) return;
-    let raf = 0; const t0 = performance.now();
-    const tick = (now: number) => { setWalkT((now - t0) / 1000); raf = requestAnimationFrame(tick); };
+    let raf = 0; let t0: number | null = null;
+    const tick = (now: number) => {
+      if (t0 === null) t0 = now;
+      setWalkT((now - t0) / 1000); raf = requestAnimationFrame(tick);
+    };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [anyWalking]);
@@ -6335,6 +6339,8 @@ export function App() {
     startX: number; startY: number; origX: number; origY: number; origRot: number;
     panX: number; panY: number; moved: boolean;
     clientX: number; clientY: number; scale: number; tapDeselect?: boolean;
+    baseX?: number; baseY?: number; baseRot?: number;
+    historyLabel?: string; historyPushed?: boolean;
   }>(null);
   /* Multi-touch plan gestures: track every active pointer so a second
      finger turns a drag into pinch-zoom + two-finger pan. */
@@ -6358,6 +6364,8 @@ export function App() {
     const k = interpKeys(keys[it.id], time);
     return k ? { ...it, x: k.x, y: k.y, rot: k.rot } : it;
   }), [items, keys, time]);
+  const selectedRendered = selected
+    ? renderedItems.find((i) => i.id === selected.id) ?? selected : null;
   /* Cast whose keyframes are actually moving right now — they get the
      walk cycle in every live preview; paused playback stands still. */
   const movingIds = useMemo(() => {
@@ -6427,6 +6435,22 @@ export function App() {
   const updateItem = (id: string, patch: Partial<Item>) => {
     if (!canEdit) return;
     setDoc((d) => {
+      const base = d.items.find((i) => i.id === id);
+      if (!base) return d;
+      /* Moving/rotating a keyframed item shifts its whole track by the
+         same delta. Otherwise the plan/Frame keep rendering the track
+         position and the drag looks stuck while the base item moves. */
+      const dx = patch.x !== undefined ? patch.x - base.x : 0;
+      const dy = patch.y !== undefined ? patch.y - base.y : 0;
+      const drot = patch.rot !== undefined ? angleDiff(patch.rot, base.rot) : 0;
+      const track = d.keys[id];
+      const shiftedTrack = track?.length && (dx !== 0 || dy !== 0 || drot !== 0)
+        ? track.map((k) => {
+            const c = clampInside({ ...base, x: k.x + dx, y: k.y + dy,
+              rot: ((k.rot + drot) % 360 + 360) % 360 }, d.scene);
+            return { ...k, x: c.x, y: c.y, rot: c.rot };
+          })
+        : null;
       let next = d.items.map((i) => (i.id === id ? clampInside({ ...i, ...patch }, d.scene) : i));
       /* Auto face aim: every light tracks the lead actor's face as the
          actor or the lights move (manual aim on one light still wins
@@ -6438,7 +6462,9 @@ export function App() {
             ? { ...i, rot: Math.round(bearing(i.x, i.y, subj.x, subj.y)) } : i));
         }
       }
-      return { ...d, items: next };
+      return shiftedTrack
+        ? { ...d, items: next, keys: { ...d.keys, [id]: shiftedTrack } }
+        : { ...d, items: next };
     });
   };
   const updateScene = (patch: Partial<SceneSettings>) => {
@@ -6479,6 +6505,9 @@ export function App() {
   };
   const duplicateItem = (it: Item) => {
     if (!canEdit) return;
+    if (it.kind === "light" && items.filter((i) => i.kind === "light").length >= 8) {
+      flash("Placed lights 8/8 — remove a light before duplicating another."); return;
+    }
     pushHistory(`Duplicate ${it.label}`);
     const copy = clampInside({ ...it, id: nid(), x: it.x + 2.5, y: it.y + 2.5, label: `${it.label} copy` }, scene);
     setDoc((d) => ({ ...d, items: [...d.items, copy] }));
@@ -6575,18 +6604,34 @@ export function App() {
   };
   const snapV = (v: number) => (snap ? Math.round(v * 2) / 2 : Math.round(v * 10) / 10);
   const zoomAnimRef = useRef(0);
+  const zoomFallbackRef = useRef(0);
   const wheelZoomRef = useRef({ raf: 0, factor: 1, clientX: 0, clientY: 0 });
   /** Smooth eased zoom (buttons / Fit / keys); wheel zoom stays cursor-anchored. */
   const animateZoom = (target: number, targetPan?: { x: number; y: number }) => {
     cancelAnimationFrame(zoomAnimRef.current);
+    window.clearTimeout(zoomFallbackRef.current);
     if (prefersReducedMotion()) { setZoom(target); if (targetPan) setPan(targetPan); return; }
-    const z0 = zoom, p0 = pan, p1 = targetPan ?? pan, t0 = performance.now();
+    const z0 = zoom, p0 = pan, p1 = targetPan ?? pan;
+    let t0: number | null = null;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(zoomFallbackRef.current);
+      setZoom(target); setPan(p1);
+    };
+    /* If rAF is throttled or its clock differs, still land on the target
+       instead of leaving the zoom label/plan stuck at the old value. */
+    zoomFallbackRef.current = window.setTimeout(finish, 360);
     const step = (now: number) => {
+      if (done) return;
+      if (t0 === null) t0 = now;
       const f = Math.min(1, Math.max(0, (now - t0) / 280));
       const e = 1 - Math.pow(1 - f, 3);
       setZoom(z0 + (target - z0) * e);
       setPan({ x: p0.x + (p1.x - p0.x) * e, y: p0.y + (p1.y - p0.y) * e });
       if (f < 1) zoomAnimRef.current = requestAnimationFrame(step);
+      else finish();
     };
     zoomAnimRef.current = requestAnimationFrame(step);
   };
@@ -6637,10 +6682,12 @@ export function App() {
     if (it.kind === "camera") setVfCamId(it.id);
     if (viewOnly || tool === "wall" || tool === "road") return;
     const isHandle = (e.target as Element).getAttribute("data-rotate-handle") === "1";
-    pushHistory(`Move / rotate ${it.label}`);
+    const base = items.find((i) => i.id === it.id) ?? it;
     dragRef.current = {
       type: isHandle ? "rotate" : "move", id: it.id,
       startX: p.x, startY: p.y, origX: it.x, origY: it.y, origRot: it.rot,
+      baseX: base.x, baseY: base.y, baseRot: base.rot,
+      historyLabel: `Move / rotate ${it.label}`, historyPushed: false,
       panX: pan.x, panY: pan.y, moved: false,
       clientX: e.clientX, clientY: e.clientY, scale: p.scale ?? 8,
     };
@@ -6672,26 +6719,42 @@ export function App() {
   const dragPointRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const applyPlanMove = (pt: { clientX: number; clientY: number }) => {
     const drag = dragRef.current; if (!drag) return;
+    if ((drag.type === "move" || drag.type === "rotate") && !drag.historyPushed) {
+      drag.historyPushed = true;
+      pushHistory(drag.historyLabel ?? "Move / rotate item");
+    }
     const p = toPlan(pt);
     if (Math.hypot(pt.clientX - drag.clientX, pt.clientY - drag.clientY) > 5) drag.moved = true;
     if (drag.type === "move" && drag.id) {
-      const moving = items.find((i) => i.id === drag.id);
+      const moving = renderedItems.find((i) => i.id === drag.id);
       let nx = snapV(drag.origX + (p.x - drag.startX));
       let ny = snapV(drag.origY + (p.y - drag.startY));
       const v: number[] = [], h: number[] = [];
       if (moving && snap) {
-        for (const o of items) {
+        let snappedX = false, snappedY = false;
+        for (const o of renderedItems) {
           if (o.id === moving.id || o.kind === "road") continue;
-          for (const target of [o.x, o.x - o.w / 2, o.x + o.w / 2]) {
-            for (const edge of [nx, nx - moving.w / 2, nx + moving.w / 2]) {
-              if (Math.abs(target - edge) < 0.42) { nx += target - edge; if (!v.includes(target)) v.push(target); }
+          if (!snappedX) {
+            for (const target of [o.x, o.x - o.w / 2, o.x + o.w / 2]) {
+              for (const edge of [nx, nx - moving.w / 2, nx + moving.w / 2]) {
+                if (Math.abs(target - edge) < 0.42) {
+                  nx += target - edge; v.push(target); snappedX = true; break;
+                }
+              }
+              if (snappedX) break;
             }
           }
-          for (const target of [o.y, o.y - o.h / 2, o.y + o.h / 2]) {
-            for (const edge of [ny, ny - moving.h / 2, ny + moving.h / 2]) {
-              if (Math.abs(target - edge) < 0.42) { ny += target - edge; if (!h.includes(target)) h.push(target); }
+          if (!snappedY) {
+            for (const target of [o.y, o.y - o.h / 2, o.y + o.h / 2]) {
+              for (const edge of [ny, ny - moving.h / 2, ny + moving.h / 2]) {
+                if (Math.abs(target - edge) < 0.42) {
+                  ny += target - edge; h.push(target); snappedY = true; break;
+                }
+              }
+              if (snappedY) break;
             }
           }
+          if (snappedX && snappedY) break;
         }
       }
       setAlignGuides((prev) =>
@@ -6699,13 +6762,23 @@ export function App() {
         prev.v.every((x, i) => x === v[i]) && prev.h.every((y, i) => y === h[i])
           ? prev : { v, h });
       const fx = Math.round(nx * 20) / 20, fy = Math.round(ny * 20) / 20;
-      if (!moving || moving.x !== fx || moving.y !== fy) updateItem(drag.id, { x: fx, y: fy });
+      if (moving && (moving.x !== fx || moving.y !== fy)) {
+        const desired = clampInside({ ...moving, x: fx, y: fy }, scene);
+        updateItem(drag.id, {
+          x: (drag.baseX ?? moving.x) + (desired.x - drag.origX),
+          y: (drag.baseY ?? moving.y) + (desired.y - drag.origY),
+        });
+      }
     } else if (drag.type === "rotate" && drag.id) {
-      const it = items.find((i) => i.id === drag.id); if (!it) return;
+      const it = renderedItems.find((i) => i.id === drag.id); if (!it) return;
       let rot = bearing(it.x, it.y, p.x, p.y);
       if (snap) rot = Math.round(rot / 5) * 5;
-      const fr = Math.round(rot) % 360;
-      if (it.rot !== fr) updateItem(drag.id, { rot: fr });
+      const fr = ((Math.round(rot) % 360) + 360) % 360;
+      if (Math.round(it.rot) !== fr) {
+        updateItem(drag.id, {
+          rot: (((drag.baseRot ?? it.rot) + angleDiff(fr, drag.origRot)) % 360 + 360) % 360,
+        });
+      }
     } else if (drag.type === "pan") {
       if (!drag.moved) return; // still a possible tap
       /* Client-delta pan: stable regardless of the pan state mid-gesture. */
@@ -6996,9 +7069,15 @@ export function App() {
       const c = document.createElement("canvas"); c.width = 1600; c.height = 1035;
       const ctx = c.getContext("2d"); if (!ctx) return;
       ctx.fillStyle = "#f2ede2"; ctx.fillRect(0, 0, 1600, 1035); ctx.drawImage(img, 0, 0, 1600, 1035);
-      c.toBlob((b) => { if (b) download(`${scene.name.replace(/\s+/g, "-")}-plan.png`, b); });
+      c.toBlob((b) => {
+        if (b) {
+          download(`${scene.name.replace(/\s+/g, "-")}-plan.png`, b);
+          flash("Floor plan PNG exported — ready for slides or print.");
+        } else flash("Floor plan PNG export failed — try Plan SVG instead.");
+      });
       URL.revokeObjectURL(url);
     };
+    img.onerror = () => { URL.revokeObjectURL(url); flash("Floor plan PNG export failed — try Plan SVG instead."); };
     img.src = url;
   };
   const exportCSV = () => {
@@ -7012,6 +7091,7 @@ export function App() {
     });
     download(`${scene.name.replace(/\s+/g, "-")}-shot-list.csv`,
       new Blob([rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\n")], { type: "text/csv" }));
+    flash(`Shot list CSV exported — ${Math.max(0, rows.length - 1)} shot${rows.length === 2 ? "" : "s"} with camera, lens and subjects.`);
   };
 
   /* FR-05: a real PDF call sheet containing every entered detail. */
@@ -7104,6 +7184,17 @@ export function App() {
     () => (anySolo ? lights.filter((l) => l.solo) : lights), [lights, anySolo]);
   const mics = useMemo(() => items.filter((i) => i.kind === "mic"), [items]);
   const subject = cast[0] ?? null;
+  /* The 8-light cap applies to every rigging path, not just Add. A preset,
+     recipe, look or AI rig may replace existing labelled lights, but it
+     must not create a ninth placed light or delete a same-named non-light. */
+  const lightRigWouldExceedCap = (labels: string[], placedCount = labels.length) => {
+    const replacedIds = new Set(labels
+      .map((label) => items.find((i) => i.kind === "light" && i.label === label)?.id)
+      .filter((id): id is string => !!id));
+    return lights.length - replacedIds.size + placedCount > 8;
+  };
+  const flashLightCap = (action: string) =>
+    flash(`Placed lights ${lights.length}/8 — remove a light before ${action}.`);
   const lightAtSubject = useMemo(() => subject
     ? activeLights.reduce((sum, l) => sum + lightContribution(l, subject), 0)
       + (scene.timeOfDay === "Day" ? scene.sunIntensity / 8 : scene.timeOfDay === "Night" ? 0.4 : 3)
@@ -7170,11 +7261,14 @@ export function App() {
   const applyLightPreset = (preset: string) => {
     if (!canEdit) return;
     if (!subject) { flash("Add a subject (cast) first — presets arrange lights around them."); return; }
+    if (lightRigWouldExceedCap(["Key Light", "Fill Light", "Rim Light"])) {
+      flashLightCap("applying this preset"); return;
+    }
     pushHistory(`Lighting preset: ${preset}`);
     const place = (label: string, dx: number, dy: number, power: number, tempK: number) => {
       const x = subject.x + dx, y = subject.y + dy;
       const rot = Math.round(bearing(x, y, subject.x, subject.y));
-      const existing = items.find((i) => i.label === label);
+      const existing = items.find((i) => i.kind === "light" && i.label === label);
       if (existing) return { ...existing, x, y, rot, power, tempK, intensity: 90,
         gel: undefined, lightMode: "continuous" as const, lightOff: false, solo: false };
       const it = mkItem(findLib(label === "Key Light" ? "Softbox" : label === "Fill Light" ? "Key LED Panel" : "Back / Rim Light"), x, y, rot, label);
@@ -7186,8 +7280,8 @@ export function App() {
     else if (preset === "Loop") trio = [place("Key Light", -4.5, -5.5, 260, 5000), place("Fill Light", 6, -1, 110, 5600), place("Rim Light", 4, -7, 160, 5600)];
     else if (preset === "Split") trio = [place("Key Light", -7.5, -0.5, 320, 4500), place("Fill Light", 8, 3, 25, 5600), place("Rim Light", 5, -7, 200, 5600)];
     else trio = [place("Key Light", -6, -4, 300, 5000), place("Fill Light", 6.5, -2, 140, 5600), place("Rim Light", 0, -8, 220, 5600)];
-    const labels = new Set(trio.map((t) => t.label));
-    setDoc((d) => ({ ...d, items: [...d.items.filter((i) => !labels.has(i.label)), ...trio.map((t) => clampInside(t, d.scene))] }));
+    const trioIds = new Set(trio.map((t) => t.id));
+    setDoc((d) => ({ ...d, items: [...d.items.filter((i) => !trioIds.has(i.id)), ...trio.map((t) => clampInside(t, d.scene))] }));
     flash(`${preset} lighting applied around ${subject.label}.`);
   };
   /* ---- Lighting Lab A/B comparison slots ----
@@ -7272,19 +7366,22 @@ export function App() {
   const applyRecipe = (recipe: LightRecipe) => {
     if (!canEdit) { flash("Reviewers view the result — only the owner applies lighting."); return; }
     if (!subject) { flash("Add a subject (cast) first — recipes arrange lights around them."); setScreen("editor"); return; }
+    if (lightRigWouldExceedCap(recipe.lights.map((rl) => rl.label), recipe.lights.length)) {
+      flashLightCap("applying this recipe"); return;
+    }
     pushHistory(`Lighting recipe: ${recipe.name}`);
     const placed = recipe.lights.map((rl) => {
       const x = subject.x + rl.dx, y = subject.y + rl.dy;
       const rot = Math.round(bearing(x, y, subject.x, subject.y));
-      const existing = items.find((i) => i.label === rl.label);
+      const existing = items.find((i) => i.kind === "light" && i.label === rl.label);
       const base = existing ?? mkItem(findLib(rl.lib), x, y, rot, rl.label);
       const ld = lightById(base.gearId);
       return clampInside({ ...base, x, y, rot, power: ld.watts,
         tempK: Math.min(ld.cctMax, Math.max(ld.cctMin, rl.tempK)), intensity: rl.intensity,
         gel: undefined, lightMode: "continuous" as const, lightOff: false, solo: false }, scene);
     });
-    const labels = new Set(placed.map((t) => t.label));
-    setDoc((d) => ({ ...d, items: [...d.items.filter((i) => !labels.has(i.label)), ...placed] }));
+    const placedIds = new Set(placed.map((t) => t.id));
+    setDoc((d) => ({ ...d, items: [...d.items.filter((i) => !placedIds.has(i.id)), ...placed] }));
     setModal(null); setScreen("editor"); setMobilePanel("frame");
     flash(`${recipe.name} applied around ${subject.label} — ${recipe.ratio}.`);
   };
@@ -7304,11 +7401,14 @@ export function App() {
   const applyLook = (look: CineLook) => {
     if (!canEdit) { flash("Reviewers view the result — only the owner applies looks."); return; }
     if (!subject) { flash("Add an actor first — looks rig lights around them."); return; }
+    if (lightRigWouldExceedCap(look.lights.map((ll) => ll.label), look.lights.length)) {
+      flashLightCap("applying this look"); return;
+    }
     pushHistory(`Cinematic look: ${look.name}`);
     const placed = look.lights.map((ll) => {
       const x = subject.x + ll.dx, y = subject.y + ll.dy;
       const rot = Math.round(bearing(x, y, subject.x, subject.y));
-      const existing = items.find((i) => i.label === ll.label);
+      const existing = items.find((i) => i.kind === "light" && i.label === ll.label);
       const base = existing ?? mkItem(findLib(ll.lib), x, y, rot, ll.label);
       const ld = lightById(base.gearId);
       const role = ll.label.toLowerCase().includes("rim") ? "rim"
@@ -7319,10 +7419,10 @@ export function App() {
         role, motivation: base.motivation,
         lightMode: "continuous" as const, lightOff: false, solo: false }, scene);
     });
-    const labels = new Set(placed.map((t) => t.label));
+    const placedIds = new Set(placed.map((t) => t.id));
     setDoc((d) => ({
       ...d,
-      items: [...d.items.filter((i) => !labels.has(i.label)), ...placed],
+      items: [...d.items.filter((i) => !placedIds.has(i.id)), ...placed],
       scene: { ...d.scene, lookId: look.id, fog: look.fog, rain: look.rain, dust: look.dust,
         ...(look.hour != null ? { todHour: look.hour, timeOfDay: todFromHour(look.hour),
           sunIntensity: todFromHour(look.hour) === "Night" ? 0 : Math.max(40, d.scene.sunIntensity) } : {}) },
@@ -7694,7 +7794,6 @@ export function App() {
     const guest = cast[1];
     const cx = goal === "podcast" && guest ? (focus.x + guest.x) / 2 : focus.x;
     const cy = goal === "podcast" && guest ? (focus.y + guest.y) / 2 : focus.y;
-    pushHistory();
     const plans = {
       portrait: {
         trio: [["Key Light", -5.6, -4.6, 300, 4800], ["Fill Light", 6.4, -1.6, 95, 5600], ["Rim Light", 3.4, -6.8, 210, 5600]],
@@ -7710,10 +7809,14 @@ export function App() {
       },
     } as const;
     const plan = plans[goal];
+    if (lightRigWouldExceedCap(plan.trio.map(([label]) => label), plan.trio.length)) {
+      flashLightCap("applying AI lighting"); return;
+    }
+    pushHistory();
     const place = (label: string, dx: number, dy: number, power: number, tempK: number): Item => {
       const x = cx + dx, y = cy + dy;
       const rot = Math.round(bearing(x, y, cx, cy));
-      const existing = items.find((i) => i.label === label);
+      const existing = items.find((i) => i.kind === "light" && i.label === label);
       const base = existing ?? mkItem(
         findLib(label === "Key Light" ? "Softbox" : label === "Fill Light" ? "Key LED Panel" : "Back / Rim Light"),
         x, y, rot, label);
@@ -7736,8 +7839,7 @@ export function App() {
       const f = clampN((now - t0) / dur, 0, 1);
       const e = 1 - Math.pow(1 - f, 3);
       setDoc((d) => {
-        const others = d.items.filter((i) => !targetIds.has(i.id)
-          && !targets.some((t) => t.label === i.label));
+        const others = d.items.filter((i) => !targetIds.has(i.id));
         const moved = targets.map((t) => {
           const s = starts.get(t.id)!;
           return {
@@ -10134,7 +10236,7 @@ export function App() {
               <div className="absolute bottom-3 left-1/2 z-10 flex max-w-[calc(100%-19rem)] -translate-x-1/2 items-center gap-1 rounded-[3px] border border-[var(--border)] bg-[var(--surface)] py-1 pl-4 pr-1.5 text-[12.5px] max-lg:bottom-[4.25rem] max-lg:max-w-[calc(100%-2rem)]">
                 <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: selected.color }} />
                 <span className="truncate font-bold">{selected.label}</span>
-                <span className="hidden whitespace-nowrap font-mono text-[11.5px] text-[var(--dim)] md:inline">{fmtLen(selected.x, scene.units)}, {fmtLen(-selected.y, scene.units)} · {selected.rot}°</span>
+                <span className="hidden whitespace-nowrap font-mono text-[11.5px] text-[var(--dim)] md:inline">{fmtLen(selectedRendered?.x ?? selected.x, scene.units)}, {fmtLen(-(selectedRendered?.y ?? selected.y), scene.units)} · {Math.round(selectedRendered?.rot ?? selected.rot)}°</span>
                 <button type="button" className={`${btn} font-bold lg:hidden`} aria-label="Edit selected item details"
                   onClick={() => setMobilePanel("details")}>Edit</button>
                 <button type="button" className={btn} aria-label="Rotate selected item" title="Rotate 15° (R)"
@@ -10157,8 +10259,13 @@ export function App() {
                   if (it?.kind === "camera") setVfCamId(id);
                 }}
                 onMoveStart={(id) => pushHistory(`Move ${items.find((i) => i.id === id)?.label ?? "item"} in 3D`)}
-                onMoveItem={(id, x, y, height) => updateItem(id,
-                  height != null ? { x, y, height } : { x, y })}
+                onMoveItem={(id, x, y, height) => {
+                  const base = items.find((i) => i.id === id);
+                  const rendered = renderedItems.find((i) => i.id === id);
+                  if (!base || !rendered) return;
+                  const patch = { x: base.x + (x - rendered.x), y: base.y + (y - rendered.y) };
+                  updateItem(id, height != null ? { ...patch, height } : patch);
+                }}
                 onShotSize={applyShotSize} />
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-[12.5px]">
                 <span className="font-bold">{curEnv.label} · {hourLabel(scene.todHour ?? curEnv.hour)}
@@ -11556,7 +11663,9 @@ export function App() {
                   ["Copy presentation summary", () => { void copySummary(); setModal(null); }],
                   ["Export scene (JSON)", () => {
                     download(`${scene.name.replace(/\s+/g, "-")}.json`,
-                      new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" })); setModal(null);
+                      new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" }));
+                    flash("Scene JSON exported — import it later to restore this exact set.");
+                    setModal(null);
                   }],
                   ["Import scene (JSON)…", () => importRef.current?.click()],
                 ].map(([label, fn]) => (
