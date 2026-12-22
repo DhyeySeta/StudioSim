@@ -1,6 +1,5 @@
 ![StudioSim](assets/banner.svg)
 
-[![CI](https://github.com/DhyeySeta/StudioSim/actions/workflows/ci.yml/badge.svg)](https://github.com/DhyeySeta/StudioSim/actions/workflows/ci.yml)
 ![React](https://img.shields.io/badge/React-19-1c1917)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.6-1c1917)
 ![Vite](https://img.shields.io/badge/Vite-7-1c1917)
