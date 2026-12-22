@@ -231,6 +231,26 @@ const LIBRARY: { cat: string; entries: LibEntry[] }[] = [
     { label: "Blackmagic Pocket 6K", kind: "camera", w: 2, h: 2.8, glyph: "▲", bodyId: "bmpcc6k" },
     { label: "ARRI ALEXA Mini LF", kind: "camera", w: 2.2, h: 3.2, glyph: "▲", bodyId: "arri-mini-lf" },
     { label: "RED KOMODO", kind: "camera", w: 2, h: 2.8, glyph: "▲", bodyId: "red-komodo" },
+    { label: "Canon EOS R5 Mark II", kind: "camera", w: 1.6, h: 2.4, glyph: "▲", bodyId: "canon-r5ii" },
+    { label: "Canon EOS R3", kind: "camera", w: 1.7, h: 2.5, glyph: "▲", bodyId: "canon-r3" },
+    { label: "Canon EOS C400", kind: "camera", w: 2, h: 3, glyph: "▲", bodyId: "canon-c400" },
+    { label: "Sony A1 II", kind: "camera", w: 1.6, h: 2.4, glyph: "▲", bodyId: "sony-a1ii" },
+    { label: "Sony A7R V", kind: "camera", w: 1.6, h: 2.4, glyph: "▲", bodyId: "sony-a7rv" },
+    { label: "Sony FX6", kind: "camera", w: 2, h: 3, glyph: "▲", bodyId: "sony-fx6" },
+    { label: "Sony ZV-E1", kind: "camera", w: 1.4, h: 2.1, glyph: "▲", bodyId: "sony-zve1" },
+    { label: "Nikon Z9", kind: "camera", w: 1.8, h: 2.6, glyph: "▲", bodyId: "nikon-z9" },
+    { label: "Nikon Zf", kind: "camera", w: 1.5, h: 2.2, glyph: "▲", bodyId: "nikon-zf" },
+    { label: "Fujifilm GFX100 II", kind: "camera", w: 1.9, h: 2.7, glyph: "▲", bodyId: "fuji-gfx100ii" },
+    { label: "Fujifilm X-H2S", kind: "camera", w: 1.6, h: 2.4, glyph: "▲", bodyId: "fuji-xh2s" },
+    { label: "Panasonic Lumix S5 IIX", kind: "camera", w: 1.6, h: 2.4, glyph: "▲", bodyId: "panasonic-s5iix" },
+    { label: "Panasonic Lumix GH7", kind: "camera", w: 1.6, h: 2.4, glyph: "▲", bodyId: "panasonic-gh7" },
+    { label: "OM System OM-1 Mark II", kind: "camera", w: 1.5, h: 2.2, glyph: "▲", bodyId: "om-om1ii" },
+    { label: "Leica SL3", kind: "camera", w: 1.7, h: 2.5, glyph: "▲", bodyId: "leica-sl3" },
+    { label: "Hasselblad X2D 100C", kind: "camera", w: 1.7, h: 2.4, glyph: "▲", bodyId: "hasselblad-x2d" },
+    { label: "Blackmagic PYXIS 6K", kind: "camera", w: 2.1, h: 3, glyph: "▲", bodyId: "bmpcc-pyxis6k" },
+    { label: "RED V-RAPTOR [X] 8K VV", kind: "camera", w: 2.2, h: 3.1, glyph: "▲", bodyId: "red-vraptor-x" },
+    { label: "ARRI ALEXA 35", kind: "camera", w: 2.3, h: 3.3, glyph: "▲", bodyId: "arri-alexa35" },
+    { label: "DJI Ronin 4D 6K", kind: "camera", w: 2.4, h: 3, glyph: "▲", bodyId: "dji-ronin4d" },
   ]},
   { cat: "LIGHTING", entries: [
     { label: "Key LED Panel", kind: "light", w: 2.4, h: 1, glyph: "☀", gearId: "amaran-200xs", modifier: "softbox" },
@@ -315,8 +335,11 @@ const LIBRARY: { cat: string; entries: LibEntry[] }[] = [
 ];
 
 /* ---------------- camera bodies & lenses ----------------
-   Prices are approximate India buy / rent-per-day figures (₹), editable
-   per item in the Equipment list. Crop is vs full frame (36mm wide);
+   Specs (sensor, mount, video, ISO, weight, focal range, aperture) are
+   manufacturer figures checked 22 Dec 2026. Prices are approximate India
+   buy / rent-per-day estimates (₹) — street prices where found, otherwise
+   estimates — editable per item in the Equipment list. Crop is vs full
+   frame (36mm wide), so medium format is <1 and Micro Four Thirds is 2;
    a lens's `coverage` is the smallest crop it covers without vignetting,
    so APS-C / Super-35 glass on a full-frame body forces a crop mode. */
 interface BodyDef {
@@ -337,6 +360,26 @@ const BODIES: BodyDef[] = [
   { id: "arri-mini-lf", name: "ARRI ALEXA Mini LF", brand: "ARRI", mount: "ARRI LPL", sensor: "Large format 36.7×25.5mm · 4.5K", sensorW: 36.7, crop: 0.98, maxIso: 3200, note: "Large-format cinema flagship, EI 160–3200", price: 6500000, rent: 35000, defaultLens: "arri-sig47" },
   { id: "red-komodo", name: "RED KOMODO", brand: "RED", mount: "Canon RF", sensor: "Super 35 27×14.3mm · 6K global shutter", sensorW: 27, crop: 1.33, maxIso: 12800, note: "Compact cinema, RF mount", price: 750000, rent: 12000, defaultLens: "canon-rf24-105" },
   { id: "dji-mavic3", name: "DJI Mavic 3 Cine (drone)", brand: "DJI", mount: "Built-in", sensor: "4/3 CMOS · built-in lens", sensorW: 17.3, crop: 1, maxIso: 6400, note: "Fixed 24mm-equivalent aerial camera", price: 385000, rent: 6000, defaultLens: "dji-builtin24" },
+  { id: "canon-r5ii", name: "Canon EOS R5 Mark II", brand: "Canon", mount: "Canon RF", sensor: "Full frame 36×24mm · 45MP stacked", sensorW: 36, crop: 1, maxIso: 51200, note: "8K60 RAW flagship hybrid, eye-control AF", price: 365000, rent: 5000, defaultLens: "canon-rf24-105" },
+  { id: "canon-r3", name: "Canon EOS R3", brand: "Canon", mount: "Canon RF", sensor: "Full frame 36×24mm · 24.1MP stacked", sensorW: 36, crop: 1, maxIso: 102400, note: "Pro sports body, 6K60 RAW, integrated grip", price: 355000, rent: 5000, defaultLens: "canon-rf24-105" },
+  { id: "canon-c400", name: "Canon EOS C400", brand: "Canon", mount: "Canon RF", sensor: "Full frame · 6K BSI", sensorW: 36, crop: 1, maxIso: 25600, note: "Cinema EOS, triple base ISO 800/3200/12800", price: 800000, rent: 9000, defaultLens: "canon-rf24-70" },
+  { id: "sony-a1ii", name: "Sony A1 II", brand: "Sony", mount: "Sony E", sensor: "Full frame 35.9×24mm · 50.1MP stacked", sensorW: 35.9, crop: 1, maxIso: 32000, note: "8K30 flagship, AI processing unit", price: 530000, rent: 6500, defaultLens: "sony-fe24-70gm2" },
+  { id: "sony-a7rv", name: "Sony A7R V", brand: "Sony", mount: "Sony E", sensor: "Full frame 35.7×23.8mm · 61MP", sensorW: 35.7, crop: 1, maxIso: 32000, note: "High-resolution hybrid, 8K24", price: 300000, rent: 4000, defaultLens: "sony-fe24-70gm2" },
+  { id: "sony-fx6", name: "Sony FX6", brand: "Sony", mount: "Sony E", sensor: "Full frame 35.6×23.8mm · 10.2MP", sensorW: 35.6, crop: 1, maxIso: 409600, note: "Cinema Line, dual base ISO 800/12800, eND", price: 595000, rent: 7000, defaultLens: "sony-fe24-70gm2" },
+  { id: "sony-zve1", name: "Sony ZV-E1", brand: "Sony", mount: "Sony E", sensor: "Full frame 35.6×23.8mm · 12.1MP", sensorW: 35.6, crop: 1, maxIso: 102400, note: "Compact vlog cinema, 4K120 via upgrade", price: 185000, rent: 2800, defaultLens: "sony-fe24-50g" },
+  { id: "nikon-z9", name: "Nikon Z9", brand: "Nikon", mount: "Nikon Z", sensor: "Full frame 35.9×23.9mm · 45.7MP stacked", sensorW: 35.9, crop: 1, maxIso: 25600, note: "Flagship, 8.3K60 RAW, integrated grip", price: 430000, rent: 5500, defaultLens: "nikon-z24-70s" },
+  { id: "nikon-zf", name: "Nikon Zf", brand: "Nikon", mount: "Nikon Z", sensor: "Full frame 35.9×23.9mm · 24.5MP", sensorW: 35.9, crop: 1, maxIso: 64000, note: "Retro dials, 4K30 full-frame / 4K60 crop", price: 155000, rent: 2500, defaultLens: "nikon-z26" },
+  { id: "fuji-gfx100ii", name: "Fujifilm GFX100 II", brand: "Fujifilm", mount: "Fujifilm G", sensor: "Medium format 43.8×32.9mm · 102MP", sensorW: 43.8, crop: 0.82, maxIso: 12800, note: "Large-format stills + 8K30 video, 0.82× crop", price: 790000, rent: 9000, defaultLens: "fuji-gf32-64" },
+  { id: "fuji-xh2s", name: "Fujifilm X-H2S", brand: "Fujifilm", mount: "Fujifilm X", sensor: "APS-C 23.5×15.6mm · 26.2MP stacked", sensorW: 23.5, crop: 1.5, maxIso: 12800, note: "6.2K open gate, 4K120, stacked sensor", price: 205000, rent: 3000, defaultLens: "fuji-xf16-55" },
+  { id: "panasonic-s5iix", name: "Panasonic Lumix S5 IIX", brand: "Panasonic", mount: "L-Mount", sensor: "Full frame 35.6×23.8mm · 24.2MP", sensorW: 35.6, crop: 1, maxIso: 51200, note: "6K30, ProRes RAW to SSD, phase-detect AF", price: 178000, rent: 2800, defaultLens: "panasonic-spro24-70" },
+  { id: "panasonic-gh7", name: "Panasonic Lumix GH7", brand: "Panasonic", mount: "Micro Four Thirds", sensor: "Micro Four Thirds 17.3×13mm · 25.2MP", sensorW: 17.3, crop: 2, maxIso: 25600, note: "5.7K60, 32-bit float audio, 2× crop", price: 190000, rent: 3000, defaultLens: "panasonic-leica10-25" },
+  { id: "om-om1ii", name: "OM System OM-1 Mark II", brand: "OM System", mount: "Micro Four Thirds", sensor: "Micro Four Thirds 17.4×13mm · 20.4MP stacked", sensorW: 17.4, crop: 2, maxIso: 25600, note: "4K60, computational stills, 2× crop", price: 240000, rent: 3200, defaultLens: "om-12-40pro2" },
+  { id: "leica-sl3", name: "Leica SL3", brand: "Leica", mount: "L-Mount", sensor: "Full frame 36×24mm · 60.3MP", sensorW: 36, crop: 1, maxIso: 100000, note: "60MP BSI, 8K30, triple-resolution stills", price: 800000, rent: 9000, defaultLens: "leica-sl24-70" },
+  { id: "hasselblad-x2d", name: "Hasselblad X2D 100C", brand: "Hasselblad", mount: "Hasselblad X", sensor: "Medium format 43.8×32.9mm · 100MP", sensorW: 43.8, crop: 0.82, maxIso: 25600, note: "Stills only — no video; 0.82× crop (price est.)", price: 720000, rent: 8000, defaultLens: "hasselblad-xcd55v" },
+  { id: "bmpcc-pyxis6k", name: "Blackmagic PYXIS 6K (L-Mount)", brand: "Blackmagic", mount: "L-Mount", sensor: "Full frame 36×24mm · 6K", sensorW: 36, crop: 1, maxIso: 25600, note: "Box cinema camera, dual native ISO 400/3200", price: 292400, rent: 4000, defaultLens: "sigma-24-70ii" },
+  { id: "red-vraptor-x", name: "RED V-RAPTOR [X] 8K VV", brand: "RED", mount: "Canon RF", sensor: "Vista Vision 40.96×21.6mm · 8K", sensorW: 40.96, crop: 0.88, maxIso: 12800, note: "8K120 global shutter, RF-mount model (price est.)", price: 4200000, rent: 45000, defaultLens: "canon-rf24-70" },
+  { id: "arri-alexa35", name: "ARRI ALEXA 35", brand: "ARRI", mount: "ARRI LPL", sensor: "Super 35 27.99×19.22mm · 4.6K", sensorW: 27.99, crop: 1.29, maxIso: 6400, note: "17-stop Super 35 cinema, EI 160–6400 (price est.)", price: 12500000, rent: 90000, defaultLens: "arri-sig47" },
+  { id: "dji-ronin4d", name: "DJI Ronin 4D 6K", brand: "DJI", mount: "DJI DL", sensor: "Full frame · 6K", sensorW: 36, crop: 1, maxIso: 12800, note: "4-axis gimbal cinema, LiDAR focus, DL lenses", price: 650000, rent: 8000, defaultLens: "dji-dl35" },
 ];
 
 type LensType = "zoom" | "prime" | "macro" | "telephoto" | "cinema";
@@ -408,6 +451,55 @@ const LENSES: LensDef[] = [
   L("arri-sig35", "ARRI Signature Prime 35mm T1.8 LPL", "Signature 35 T1.8", "ARRI", ["ARRI LPL"], 35, 35, 1.8, ["prime", "cinema"], 0.95, 1800000, 25000),
   L("arri-sig47", "ARRI Signature Prime 47mm T1.8 LPL", "Signature 47 T1.8", "ARRI", ["ARRI LPL"], 47, 47, 1.8, ["prime", "cinema"], 0.95, 1800000, 25000),
   L("arri-sig75", "ARRI Signature Prime 75mm T1.8 LPL", "Signature 75 T1.8", "ARRI", ["ARRI LPL"], 75, 75, 1.8, ["prime", "cinema", "telephoto"], 0.95, 1800000, 25000),
+  /* Canon RF additions */
+  L("canon-rf100-300", "Canon RF 100-300mm f/2.8L IS USM", "RF 100-300 f/2.8", "Canon", ["Canon RF"], 100, 300, 2.8, ["zoom", "telephoto"], 1, 850000, 9000),
+  L("canon-rf10-20", "Canon RF 10-20mm f/4L IS STM", "RF 10-20 f/4", "Canon", ["Canon RF"], 10, 20, 4, ["zoom"], 1, 245000, 2800),
+  L("canon-rf35-14", "Canon RF 35mm f/1.4L VCM", "RF 35 f/1.4", "Canon", ["Canon RF"], 35, 35, 1.4, ["prime"], 1, 155000, 1800),
+  L("canon-rf135", "Canon RF 135mm f/1.8L IS USM", "RF 135 f/1.8", "Canon", ["Canon RF"], 135, 135, 1.8, ["prime", "telephoto"], 1, 220000, 2500),
+  /* Sony FE additions */
+  L("sony-fe16-35gm2", "Sony FE 16-35mm f/2.8 GM II", "FE 16-35 f/2.8 II", "Sony", ["Sony E"], 16, 35, 2.8, ["zoom"], 1, 205000, 2400),
+  L("sony-fe300gm", "Sony FE 300mm f/2.8 GM OSS", "FE 300 f/2.8", "Sony", ["Sony E"], 300, 300, 2.8, ["prime", "telephoto"], 1, 520000, 6000),
+  L("sony-fe85gm2", "Sony FE 85mm f/1.4 GM II", "FE 85 f/1.4 II", "Sony", ["Sony E"], 85, 85, 1.4, ["prime", "telephoto"], 1, 162000, 1900),
+  L("sony-fe24-50g", "Sony FE 24-50mm f/2.8 G", "FE 24-50 f/2.8", "Sony", ["Sony E"], 24, 50, 2.8, ["zoom"], 1, 102000, 1200),
+  /* Nikon Z additions */
+  L("nikon-z135plena", "Nikon Z 135mm f/1.8 S Plena", "Z 135 f/1.8 Plena", "Nikon", ["Nikon Z"], 135, 135, 1.8, ["prime", "telephoto"], 1, 238000, 2700),
+  L("nikon-z26", "Nikon Z 26mm f/2.8", "Z 26 f/2.8", "Nikon", ["Nikon Z"], 26, 26, 2.8, ["prime"], 1, 42000, 600),
+  L("nikon-z180-600", "Nikon Z 180-600mm f/5.6-6.3 VR", "Z 180-600", "Nikon", ["Nikon Z"], 180, 600, 5.6, ["zoom", "telephoto"], 1, 145000, 1700),
+  /* Fujifilm G (medium format) + XF additions */
+  L("fuji-gf110", "Fujifilm GF 110mm f/2 R LM WR", "GF 110 f/2", "Fujifilm", ["Fujifilm G"], 110, 110, 2, ["prime", "telephoto"], 0.82, 235000, 2700),
+  L("fuji-gf55", "Fujifilm GF 55mm f/1.7 R WR", "GF 55 f/1.7", "Fujifilm", ["Fujifilm G"], 55, 55, 1.7, ["prime"], 0.82, 205000, 2400),
+  L("fuji-gf32-64", "Fujifilm GF 32-64mm f/4 R LM WR", "GF 32-64 f/4", "Fujifilm", ["Fujifilm G"], 32, 64, 4, ["zoom"], 0.82, 195000, 2300),
+  L("fuji-xf33", "Fujifilm XF 33mm f/1.4 R LM WR", "XF 33 f/1.4", "Fujifilm", ["Fujifilm X"], 33, 33, 1.4, ["prime"], 1.5, 72000, 900),
+  /* Sigma / Tamron / Samyang / Viltrox / Zeiss additions */
+  L("sigma-35dn", "Sigma 35mm f/1.4 DG DN Art", "Sigma 35 f/1.4 DN", "Sigma", ["Sony E", "L-Mount"], 35, 35, 1.4, ["prime"], 1, 78000, 1000),
+  L("sigma-24-70ii", "Sigma 24-70mm f/2.8 DG DN II Art", "Sigma 24-70 f/2.8 II", "Sigma", ["Sony E", "L-Mount"], 24, 70, 2.8, ["zoom"], 1, 108000, 1300),
+  L("tamron-35-150", "Tamron 35-150mm f/2-2.8 Di III VXD", "Tamron 35-150 f/2", "Tamron", ["Sony E", "Nikon Z"], 35, 150, 2, ["zoom", "telephoto"], 1, 132000, 1600),
+  L("tamron-150-500", "Tamron 150-500mm f/5-6.7 Di III VC VXD", "Tamron 150-500", "Tamron", ["Sony E", "Nikon Z", "Fujifilm X"], 150, 500, 5, ["zoom", "telephoto"], 1, 105000, 1300),
+  L("samyang-85ii", "Samyang AF 85mm f/1.4 FE II", "Samyang 85 f/1.4", "Samyang", ["Sony E"], 85, 85, 1.4, ["prime", "telephoto"], 1, 58000, 800),
+  L("viltrox-27pro", "Viltrox AF 27mm f/1.2 Pro (APS-C)", "Viltrox 27 f/1.2", "Viltrox", ["Fujifilm X", "Sony E", "Nikon Z"], 27, 27, 1.2, ["prime"], 1.5, 48000, 700),
+  L("viltrox-75pro", "Viltrox AF 75mm f/1.2 Pro (APS-C)", "Viltrox 75 f/1.2", "Viltrox", ["Fujifilm X", "Sony E", "Nikon Z"], 75, 75, 1.2, ["prime", "telephoto"], 1.5, 52000, 700),
+  L("zeiss-batis85", "Zeiss Batis 85mm f/1.8", "Batis 85 f/1.8", "Zeiss", ["Sony E"], 85, 85, 1.8, ["prime", "telephoto"], 1, 102000, 1200),
+  L("zeiss-otus55", "Zeiss Otus 55mm f/1.4 (EF, manual focus)", "Otus 55 f/1.4", "Zeiss", ["Canon EF"], 55, 55, 1.4, ["prime"], 1, 360000, 4000),
+  /* L-Mount: Leica + Panasonic */
+  L("leica-sl50summilux", "Leica Summilux-SL 50mm f/1.4 ASPH", "Summilux-SL 50 f/1.4", "Leica", ["L-Mount"], 50, 50, 1.4, ["prime"], 1, 455000, 5000),
+  L("leica-sl24-70", "Leica Vario-Elmarit-SL 24-70mm f/2.8 ASPH", "Vario-Elmarit-SL 24-70", "Leica", ["L-Mount"], 24, 70, 2.8, ["zoom"], 1, 265000, 3000),
+  L("panasonic-spro24-70", "Panasonic Lumix S Pro 24-70mm f/2.8", "S Pro 24-70 f/2.8", "Panasonic", ["L-Mount"], 24, 70, 2.8, ["zoom"], 1, 185000, 2200),
+  L("panasonic-s50", "Panasonic Lumix S 50mm f/1.8", "S 50 f/1.8", "Panasonic", ["L-Mount"], 50, 50, 1.8, ["prime"], 1, 42000, 600),
+  L("panasonic-spro70-200", "Panasonic Lumix S Pro 70-200mm f/2.8 OIS", "S Pro 70-200 f/2.8", "Panasonic", ["L-Mount"], 70, 200, 2.8, ["zoom", "telephoto"], 1, 235000, 2700),
+  /* Hasselblad X (medium format) */
+  L("hasselblad-xcd38v", "Hasselblad XCD 38V f/2.5", "XCD 38V f/2.5", "Hasselblad", ["Hasselblad X"], 38, 38, 2.5, ["prime"], 0.82, 295000, 3300),
+  L("hasselblad-xcd55v", "Hasselblad XCD 55V f/2.5", "XCD 55V f/2.5", "Hasselblad", ["Hasselblad X"], 55, 55, 2.5, ["prime"], 0.82, 310000, 3500),
+  L("hasselblad-xcd90v", "Hasselblad XCD 90V f/2.5", "XCD 90V f/2.5", "Hasselblad", ["Hasselblad X"], 90, 90, 2.5, ["prime", "telephoto"], 0.82, 345000, 4000),
+  /* Micro Four Thirds: OM System + Panasonic Leica */
+  L("om-45pro", "OM System M.Zuiko 45mm f/1.2 PRO", "M.Zuiko 45 f/1.2", "OM System", ["Micro Four Thirds"], 45, 45, 1.2, ["prime", "telephoto"], 2, 105000, 1300),
+  L("om-12-40pro2", "OM System M.Zuiko 12-40mm f/2.8 PRO II", "M.Zuiko 12-40 f/2.8", "OM System", ["Micro Four Thirds"], 12, 40, 2.8, ["zoom"], 2, 98000, 1200),
+  L("panasonic-leica25", "Panasonic Leica DG Summilux 25mm f/1.4 II", "Leica DG 25 f/1.4", "Panasonic", ["Micro Four Thirds"], 25, 25, 1.4, ["prime"], 2, 62000, 800),
+  L("panasonic-leica10-25", "Panasonic Leica DG 10-25mm f/1.7", "Leica DG 10-25 f/1.7", "Panasonic", ["Micro Four Thirds"], 10, 25, 1.7, ["zoom"], 2, 155000, 1900),
+  /* DJI DL (Ronin 4D) + cinema */
+  L("dji-dl24", "DJI DL 24mm f/2.8 LS ASPH", "DL 24 f/2.8", "DJI", ["DJI DL"], 24, 24, 2.8, ["prime"], 1, 45000, 600),
+  L("dji-dl35", "DJI DL 35mm f/2.8 LS ASPH", "DL 35 f/2.8", "DJI", ["DJI DL"], 35, 35, 2.8, ["prime"], 1, 45000, 600),
+  L("dji-dl50", "DJI DL 50mm f/2.8 LS ASPH", "DL 50 f/2.8", "DJI", ["DJI DL"], 50, 50, 2.8, ["prime"], 1, 45000, 600),
+  L("dzo-vespid50", "DZO Vespid 50mm T2.1 PL (cinema)", "Vespid 50 T2.1", "DZO", ["PL"], 50, 50, 2.1, ["prime", "cinema"], 1, 135000, 2000),
   L("dji-builtin24", "DJI built-in 24mm f/2.8 (fixed)", "Built-in 24 f/2.8", "DJI", ["Built-in"], 24, 24, 2.8, ["prime"], 1, 0, 0),
 ];
 
@@ -415,10 +507,13 @@ const bodyById = (id: string): BodyDef => BODIES.find((b) => b.id === id) ?? BOD
 const lensById = (id: string): LensDef => LENSES.find((l) => l.id === id) ?? LENSES[10]!;
 /** Which body mounts a lens mount can adapt onto. */
 const ADAPTER_TARGETS: Record<string, string[]> = {
-  "Canon EF": ["Canon RF", "Sony E", "Nikon Z", "Fujifilm X", "ARRI LPL"],
-  "PL": ["ARRI LPL", "Canon RF", "Sony E", "Nikon Z", "Fujifilm X"],
+  "Canon EF": ["Canon RF", "Sony E", "Nikon Z", "Fujifilm X", "Fujifilm G", "L-Mount", "Micro Four Thirds", "ARRI LPL"],
+  "PL": ["ARRI LPL", "Canon RF", "Sony E", "Nikon Z", "Fujifilm X", "Fujifilm G", "L-Mount", "Micro Four Thirds"],
   "ARRI LPL": ["Canon RF"],
   "Sony E": ["Nikon Z"],
+  "Nikon Z": ["Sony E"],
+  /* L-Mount, Micro Four Thirds, Fujifilm G/X, Hasselblad X and DJI DL
+     lenses are native-only here — no practical adapter to other bodies. */
 };
 type LensFit = "native" | "adapter" | null;
 function lensFit(body: BodyDef, lens: LensDef): LensFit {
@@ -557,13 +652,76 @@ const BODY_EXTRA: Record<string, { video: string; weight: string; iso: string }>
   "arri-mini-lf": { video: "4.5K up to 40 fps ARRIRAW", weight: "≈2.6 kg body", iso: "EI 160–3,200" },
   "red-komodo": { video: "6K40 REDCODE RAW", weight: "≈950 g body", iso: "ISO 250–12,800 (base 800)" },
   "dji-mavic3": { video: "5.1K50 · 4K120", weight: "958 g", iso: "ISO 100–6,400" },
+  "canon-r5ii": { video: "8K60 RAW · 4K120", weight: "746 g (with battery)", iso: "ISO 100–51,200" },
+  "canon-r3": { video: "6K60 RAW · 4K120", weight: "1,015 g (with battery)", iso: "ISO 100–102,400" },
+  "canon-c400": { video: "6K60 Cinema RAW Light · 4K120", weight: "≈1.55 kg body", iso: "ISO 160–25,600 · triple base 800/3,200/12,800" },
+  "sony-a1ii": { video: "8K30 · 4K120", weight: "743 g (with battery)", iso: "ISO 100–32,000" },
+  "sony-a7rv": { video: "8K24 · 4K60 crop", weight: "723 g (with battery)", iso: "ISO 100–32,000" },
+  "sony-fx6": { video: "DCI 4K60 · UHD 4K120", weight: "890 g body", iso: "Dual base ISO 800/12,800" },
+  "sony-zve1": { video: "4K60 · 4K120 (upgrade)", weight: "483 g (with battery)", iso: "ISO 80–102,400" },
+  "nikon-z9": { video: "8.3K60 RAW · 4K120", weight: "1,340 g (with battery)", iso: "ISO 64–25,600" },
+  "nikon-zf": { video: "4K30 FX · 4K60 DX crop", weight: "710 g (with battery)", iso: "ISO 100–64,000" },
+  "fuji-gfx100ii": { video: "8K30 · 4K60", weight: "948 g (with battery)", iso: "ISO 80–12,800" },
+  "fuji-xh2s": { video: "6.2K30 open gate · 4K120", weight: "660 g (with battery)", iso: "ISO 160–12,800" },
+  "panasonic-s5iix": { video: "6K30 · 4K60", weight: "740 g (with battery)", iso: "ISO 100–51,200" },
+  "panasonic-gh7": { video: "5.7K60 · 4K120", weight: "805 g (with battery)", iso: "ISO 100–25,600 stills · 100–12,800 video" },
+  "om-om1ii": { video: "4K60", weight: "599 g (with battery)", iso: "ISO 200–25,600" },
+  "leica-sl3": { video: "8K30", weight: "769 g body (no battery)", iso: "ISO 50–100,000" },
+  "hasselblad-x2d": { video: "Stills only — no video", weight: "895 g (with battery)", iso: "ISO 64–25,600" },
+  "bmpcc-pyxis6k": { video: "6K open gate 36fps · 6K 2.4:1 60fps", weight: "≈1.5 kg body (L-Mount)", iso: "ISO 100–25,600 · dual native 400/3,200" },
+  "red-vraptor-x": { video: "8K120 REDCODE RAW", weight: "≈1.83 kg body", iso: "ISO 250–12,800 (base 800)" },
+  "arri-alexa35": { video: "4.6K75 open gate ARRIRAW", weight: "2.9 kg body", iso: "EI 160–6,400 (base 800)" },
+  "dji-ronin4d": { video: "6K60 · 4K120", weight: "4.67 kg combo (excl. lens)", iso: "EI 200–12,800 · dual native 800/5,000" },
 };
 const LENS_EXTRA: Record<string, { weight: string; minFocus: string }> = {
   "sony-fe24-70gm2": { weight: "695 g", minFocus: "0.21 m @24mm · 0.30 m @70mm" },
   "canon-rf24-70": { weight: "900 g", minFocus: "0.21 m" },
   "nikon-z24-70s": { weight: "805 g", minFocus: "0.38 m" },
+  "canon-rf100-300": { weight: "2,590 g", minFocus: "1.8 m" },
+  "canon-rf10-20": { weight: "570 g", minFocus: "0.25 m" },
+  "canon-rf35-14": { weight: "555 g", minFocus: "0.28 m" },
+  "canon-rf135": { weight: "935 g", minFocus: "0.70 m" },
+  "sony-fe16-35gm2": { weight: "547 g", minFocus: "0.22 m" },
+  "sony-fe300gm": { weight: "1,470 g", minFocus: "2.0 m" },
+  "sony-fe85gm2": { weight: "642 g", minFocus: "0.85 m" },
+  "sony-fe24-50g": { weight: "440 g", minFocus: "0.19 m @24mm" },
+  "nikon-z135plena": { weight: "995 g", minFocus: "0.82 m" },
+  "nikon-z26": { weight: "125 g", minFocus: "0.20 m" },
+  "nikon-z180-600": { weight: "1,955 g", minFocus: "1.3 m @180mm" },
+  "fuji-gf110": { weight: "1,010 g", minFocus: "0.90 m" },
+  "fuji-gf55": { weight: "780 g", minFocus: "0.50 m" },
+  "fuji-gf32-64": { weight: "875 g", minFocus: "0.50 m" },
+  "fuji-xf33": { weight: "360 g", minFocus: "0.30 m" },
+  "sigma-35dn": { weight: "640 g (E) / 645 g (L)", minFocus: "0.30 m" },
+  "sigma-24-70ii": { weight: "735 g (E) / 745 g (L)", minFocus: "0.17 m @24mm" },
+  "tamron-35-150": { weight: "1,165 g (E) / 1,190 g (Z)", minFocus: "0.33 m @35mm" },
+  "tamron-150-500": { weight: "≈1,720 g", minFocus: "0.60 m @150mm" },
+  "samyang-85ii": { weight: "509 g", minFocus: "0.85 m" },
+  "viltrox-27pro": { weight: "560 g (X)", minFocus: "0.28 m" },
+  "viltrox-75pro": { weight: "≈670 g (X)", minFocus: "0.88 m" },
+  "zeiss-batis85": { weight: "452 g", minFocus: "0.80 m" },
+  "zeiss-otus55": { weight: "1,030 g", minFocus: "0.50 m" },
+  "leica-sl50summilux": { weight: "1,065 g", minFocus: "0.60 m" },
+  "leica-sl24-70": { weight: "856 g", minFocus: "0.18 m" },
+  "panasonic-spro24-70": { weight: "935 g", minFocus: "0.37 m" },
+  "panasonic-s50": { weight: "300 g", minFocus: "0.45 m" },
+  "panasonic-spro70-200": { weight: "1,570 g", minFocus: "0.95 m" },
+  "hasselblad-xcd38v": { weight: "350 g", minFocus: "0.30 m" },
+  "hasselblad-xcd55v": { weight: "372 g", minFocus: "0.45 m" },
+  "hasselblad-xcd90v": { weight: "551 g", minFocus: "0.67 m" },
+  "om-45pro": { weight: "410 g", minFocus: "0.50 m" },
+  "om-12-40pro2": { weight: "382 g", minFocus: "0.20 m" },
+  "panasonic-leica25": { weight: "205 g", minFocus: "0.30 m" },
+  "panasonic-leica10-25": { weight: "690 g", minFocus: "0.28 m" },
+  "dji-dl24": { weight: "178 g", minFocus: "0.65 m" },
+  "dji-dl35": { weight: "180 g", minFocus: "0.85 m" },
+  "dji-dl50": { weight: "182 g", minFocus: "0.93 m" },
+  "dzo-vespid50": { weight: "732 g", minFocus: "0.37 m" },
 };
-const lensFocusType = (l: LensDef) => l.types.includes("cinema") ? "Manual focus (cinema)" : "Autofocus + manual override";
+/** Manual-focus-only glass that is not labelled cinema. */
+const MF_ONLY_LENSES = new Set(["zeiss-otus55"]);
+const lensFocusType = (l: LensDef) => l.types.includes("cinema") ? "Manual focus (cinema)"
+  : MF_ONLY_LENSES.has(l.id) ? "Manual focus only" : "Autofocus + manual override";
 
 /* ---------------- grouped gear dropdowns ----------------
    Camera bodies grouped by brand, lenses grouped by type — one tidy
@@ -574,7 +732,7 @@ interface GearOption {
 }
 interface GearGroup { heading: string; options: GearOption[] }
 const focalRange = (l: LensDef) => (l.minF === l.maxF ? `${l.minF}mm prime` : `${l.minF}–${l.maxF}mm`);
-const BODY_BRAND_ORDER = ["Canon", "Sony", "Nikon", "Fujifilm", "Blackmagic", "ARRI", "RED", "DJI"];
+const BODY_BRAND_ORDER = ["Canon", "Sony", "Nikon", "Fujifilm", "Panasonic", "OM System", "Leica", "Hasselblad", "Blackmagic", "ARRI", "RED", "DJI"];
 function bodyGroups(): GearGroup[] {
   return BODY_BRAND_ORDER
     .map((brand) => ({
@@ -1251,7 +1409,7 @@ const tempCone = (k: number) => k < 4500 ? "url(#cone-warm)" : k > 6200 ? "url(#
 const D2R = Math.PI / 180;
 /** Effective sensor width: body sensor, narrowed by a smaller-coverage lens (crop mode). */
 const sensorWidthMm = (cam: Item) =>
-  Math.min(bodyById(cam.bodyId).sensorW, 36 / Math.max(0.9, lensById(cam.lensId).coverage));
+  Math.min(bodyById(cam.bodyId).sensorW, 36 / Math.max(0.5, lensById(cam.lensId).coverage));
 /** Chapter 1: horizontal angle = 2 × arctan(sensor width / (2 × focal length)). */
 const fovDeg = (cam: Item) => 2 * Math.atan(sensorWidthMm(cam) / (2 * Math.max(8, cam.focal))) / D2R;
 /* The frame is 16:9 video, so the recorded sensor height is width × 9/16. */
@@ -7911,8 +8069,9 @@ export function App() {
                           triggerSecondary="Grouped by brand · search inside"
                           groups={bodyGroups()} selectedId=""
                           onSelect={(id) => {
-                            const entry = cat.entries.find((e) => e.bodyId === id);
-                            if (entry) addFromLibrary(entry);
+                            const entry = cat.entries.find((e) => e.bodyId === id)
+                              ?? { label: bodyById(id).name, kind: "camera" as Kind, w: 1.8, h: 2.6, glyph: "▲", bodyId: id };
+                            addFromLibrary(entry);
                           }}
                           searchLabel="Search camera bodies to add"
                           searchPlaceholder="Search bodies — FX3, ARRI, full frame…"
@@ -8469,7 +8628,7 @@ export function App() {
                           searchLabel="Search camera bodies"
                           searchPlaceholder="Search bodies — Sony, RF, full frame…"
                           emptyText="No camera body matches — try a brand or mount."
-                          footer={`${BODIES.length} bodies, grouped by brand — your lens stays on if the mount fits.`}
+                          footer={`${BODIES.length} bodies, grouped by brand — specs are manufacturer figures; India buy/rent are approx. estimates, editable in Equipment. Your lens stays on if the mount fits.`}
                           disabled={!canEdit} />
                       </div>
                       <p className="mt-1.5 leading-snug text-[var(--dim)]">
@@ -8490,10 +8649,10 @@ export function App() {
                           searchLabel="Search lenses"
                           searchPlaceholder="Search lenses — 85mm, macro, Sigma…"
                           emptyText="No compatible lens matches — clear the search."
-                          footer={`${compat.length} lenses fit the ${body.name}, grouped by type — incompatible mounts are hidden.`}
+                          footer={`${compat.length} of ${LENSES.length} lenses fit the ${body.name}, grouped by type — incompatible mounts are hidden. India buy/rent are approx. estimates.`}
                           disabled={!canEdit} />
                       </div>
-                      {(fit === "adapter" || lens.coverage > body.crop || showAdvanced) && (
+                      {(
                         <p className="mt-1.5 leading-snug text-[var(--dim)]">
                           {fit === "adapter" && <>Needs a {lens.mounts.join("/")} → {body.mount} adapter. </>}
                           {lens.coverage > body.crop && <>{camCrop(selected).toFixed(2)}× crop mode on this body. </>}
@@ -9737,7 +9896,7 @@ export function App() {
                           ["FR-01", "Create a virtual set: room length/width/height; place lights, cameras, mics, backdrops, chairs, tables, props on a 2D canvas", "High", "Catalog + canvas; room 2–30 m × 2–30 m, height 2–6 m; objects kept inside the boundary"],
                           ["FR-02", "Drag, move, rotate, duplicate, delete, with undo/redo", "High", "Canvas drag + ↻ handle, toolbar Undo/Redo, Ctrl/⌘+Z, Ctrl/⌘+D, R, arrow keys"],
                           ["FR-03", "Lighting simulator: Rembrandt, butterfly, loop, split, three-point; power, angle, colour temperature", "High", "Studio tab presets; per-light power/angle/temperature; brightness estimate updates live"],
-                          ["FR-04", "Camera simulator: select body + lens, focal length, aperture, ISO, shutter, field of view", "High", "11+ bodies, ~50 attachable lenses; FOV cone from sensor width & focal length"],
+                          ["FR-04", "Camera simulator: select body + lens, focal length, aperture, ISO, shutter, field of view", "High", `${BODIES.length} bodies, ${LENSES.length} attachable lenses; FOV cone from sensor width & focal length`],
                           ["FR-05", "Shot list + call sheet (date, location, crew, schedule, equipment) with PDF export", "Medium", "Shot List tab; Call sheet downloads a real PDF with every entered detail"],
                           ["NFR-01", "Drag response ≤100 ms with up to 50 objects", "High", "Checks tab counts objects against the 50-object target"],
                           ["NFR-02", "New user creates a basic set within 10 minutes, no training", "Medium", "3-step quick start, templates, search, collapsible panels"],
