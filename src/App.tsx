@@ -1057,9 +1057,9 @@ const ftToM = (ft: number) => ft / FT_PER_M;
 const mToFt = (m: number) => m * FT_PER_M;
 const clampRoomFt = (scene: SceneSettings): SceneSettings => ({
   ...scene,
-  roomL: Math.min(mToFt(30), Math.max(mToFt(2), scene.roomL || mToFt(9))),
-  roomW: Math.min(mToFt(30), Math.max(mToFt(2), scene.roomW || mToFt(7))),
-  roomH: Math.min(mToFt(6), Math.max(mToFt(2), scene.roomH || mToFt(3.2))),
+  roomL: Math.min(mToFt(30), Math.max(mToFt(2), Number.isFinite(scene.roomL) && scene.roomL ? scene.roomL : mToFt(9))),
+  roomW: Math.min(mToFt(30), Math.max(mToFt(2), Number.isFinite(scene.roomW) && scene.roomW ? scene.roomW : mToFt(7))),
+  roomH: Math.min(mToFt(6), Math.max(mToFt(2), Number.isFinite(scene.roomH) && scene.roomH ? scene.roomH : mToFt(3.2))),
 });
 /** Keep an object inside the room boundary (Chapter 1 placement rule). */
 function clampInside<T extends { x: number; y: number; w: number; h: number; rot: number }>(it: T, scene: SceneSettings): T {
@@ -1271,21 +1271,188 @@ const SHOT_SIZES = [
   ["EWS", "Extreme wide", 0.34, 24, 9],
 ] as const;
 
+/* ---- Import validation (attack-test fix) ----
+   An imported scene file is untrusted input: validate the WHOLE document
+   before loadDoc, and reject anything malformed with a clear reason —
+   never a blank screen, never a partial load, current set untouched.
+   (The old check only confirmed items was a list, so {"items":[null]}
+   crashed the editor.) Core fields are required; optional fields, when
+   present, must have sane types and ranges. Caps keep a hostile file
+   from freezing the tab. */
+const ITEM_KINDS = new Set<string>(["cast", "camera", "light", "grip", "set", "prop", "wall", "road", "mic", "backdrop"]);
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+function badFile(reason: string): never { throw new Error(`bad file: ${reason}`); }
+const finiteIn = (v: unknown, lo: number, hi: number): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
+function checkOptNums(obj: Record<string, unknown>, ranges: Record<string, [number, number]>, where: string) {
+  for (const [field, [lo, hi]] of Object.entries(ranges)) {
+    const v = obj[field];
+    if (v !== undefined && !finiteIn(v, lo, hi))
+      badFile(`${where}.${field} must be a number between ${lo} and ${hi}`);
+  }
+}
+function checkOptStrings(obj: Record<string, unknown>, fields: string[], where: string, cap = 2000) {
+  for (const field of fields) {
+    const v = obj[field];
+    if (v !== undefined && (typeof v !== "string" || v.length > cap))
+      badFile(`${where}.${field} must be text (max ${cap} characters)`);
+  }
+}
+function checkOptBools(obj: Record<string, unknown>, fields: string[], where: string) {
+  for (const field of fields) {
+    const v = obj[field];
+    if (v !== undefined && typeof v !== "boolean") badFile(`${where}.${field} must be true or false`);
+  }
+}
+const LIGHT_STATE_NUMS: Record<string, [number, number]> = {
+  x: [-1000, 1000], y: [-1000, 1000], rot: [-3600, 3600], height: [-10, 200],
+  intensity: [0, 1000], tempK: [0, 30000], power: [0, 1_000_000],
+  flashStops: [-20, 20], price: [0, 1e10], rentPrice: [0, 1e10],
+};
+function checkLightStates(v: unknown, where: string) {
+  if (v === null || v === undefined) return;
+  if (!Array.isArray(v) || v.length > 64) badFile(`${where} must be a list of at most 64 light setups`);
+  v.forEach((st, idx) => {
+    if (!isRecord(st)) badFile(`${where}[${idx}] is not an object`);
+    checkOptNums(st, LIGHT_STATE_NUMS, `${where}[${idx}]`);
+    checkOptStrings(st, ["id", "gearId", "modifier", "gel", "lightMode", "role", "motivation"], `${where}[${idx}]`);
+    checkOptBools(st, ["lightOff", "solo"], `${where}[${idx}]`);
+  });
+}
+export function validateSceneDoc(input: unknown): Doc {
+  if (!isRecord(input)) badFile("the file does not contain a scene object");
+  const scene = input.scene;
+  if (!isRecord(scene)) badFile("scene is missing or is not an object");
+  if (typeof scene.name !== "string" || scene.name.length > 200)
+    badFile("scene.name must be text (max 200 characters)");
+  /* Room dims are feet on the plan; Chapter 1 range is 2–30 m (height 2–6 m). */
+  if (!finiteIn(scene.roomL, 6, 99)) badFile("scene.roomL must be a number in the 2–30 m room range");
+  if (!finiteIn(scene.roomW, 6, 99)) badFile("scene.roomW must be a number in the 2–30 m room range");
+  if (!finiteIn(scene.roomH, 6, 20)) badFile("scene.roomH must be a number in the 2–6 m height range");
+  checkOptNums(scene, {
+    length: [0, 10000], sunDir: [-720, 720], sunHeight: [-90, 180], sunIntensity: [0, 1000],
+    budget: [0, 1e9], todHour: [0, 24], fog: [0, 1000], rain: [0, 1000], dust: [0, 1000], ambient: [0, 1000],
+  }, "scene");
+  checkOptStrings(scene, ["timeOfDay", "floor", "wallColor", "callDate", "callLocation",
+    "crew", "schedule", "environment", "aspect", "lookId"], "scene", 10000);
+  checkOptBools(scene, ["houseLights", "ceiling", "showAxis", "autoFaceAim"], "scene");
+  if (scene.units !== undefined && scene.units !== "ft" && scene.units !== "m")
+    badFile('scene.units must be "ft" or "m"');
+  if (scene.savedLooks !== undefined) {
+    if (!Array.isArray(scene.savedLooks) || scene.savedLooks.length > 50)
+      badFile("scene.savedLooks must be a list of at most 50 looks");
+    scene.savedLooks.forEach((look, idx) => {
+      if (!isRecord(look)) badFile(`scene.savedLooks[${idx}] is not an object`);
+      checkOptStrings(look, ["id", "name", "desc", "tint", "timeOfDay"], `scene.savedLooks[${idx}]`);
+      checkOptNums(look, { fog: [0, 1000], rain: [0, 1000], dust: [0, 1000], todHour: [0, 24] },
+        `scene.savedLooks[${idx}]`);
+      checkLightStates(look.states, `scene.savedLooks[${idx}].states`);
+    });
+  }
+  const items = input.items;
+  if (!Array.isArray(items)) badFile("items is missing or is not a list");
+  if (items.length > 500) badFile("items has more than 500 objects — too large to import safely");
+  const seenIds = new Set<string>();
+  items.forEach((item, idx) => {
+    const where = `items[${idx}]`;
+    if (!isRecord(item)) badFile(`${where} is not an object`);
+    if (typeof item.kind !== "string" || !ITEM_KINDS.has(item.kind))
+      badFile(`${where}.kind "${String(item.kind)}" is not a known object kind`);
+    if (typeof item.label !== "string" || item.label.length > 200)
+      badFile(`${where}.label must be text (max 200 characters)`);
+    if (typeof item.id !== "string" || item.id.length === 0 || item.id.length > 100)
+      badFile(`${where}.id must be a non-empty text id`);
+    if (seenIds.has(item.id)) badFile(`${where}.id "${item.id}" is duplicated`);
+    seenIds.add(item.id);
+    if (!finiteIn(item.x, -1000, 1000)) badFile(`${where}.x must be a finite number`);
+    if (!finiteIn(item.y, -1000, 1000)) badFile(`${where}.y must be a finite number`);
+    if (!finiteIn(item.rot, -3600, 3600)) badFile(`${where}.rot must be a finite number`);
+    if (!finiteIn(item.w, 0.01, 500)) badFile(`${where}.w must be a positive size`);
+    if (!finiteIn(item.h, 0.01, 500)) badFile(`${where}.h must be a positive size`);
+    checkOptNums(item, {
+      focal: [1, 2000], intensity: [0, 1000], height: [-10, 200], power: [0, 1_000_000],
+      tempK: [0, 30000], aperture: [0.1, 128], iso: [1, 1e7], shutter: [0, 100000],
+      price: [0, 1e10], rentPrice: [0, 1e10], bodyPrice: [0, 1e10], bodyRent: [0, 1e10],
+      lensPrice: [0, 1e10], lensRent: [0, 1e10], gain: [-100, 200], flashStops: [-20, 20],
+    }, where);
+    checkOptStrings(item, ["color", "pattern", "ownRent", "bodyId", "lensId", "bodyOwnRent",
+      "lensOwnRent", "skinTone", "hairStyle", "hairColor", "outfitColor", "outfitStyle",
+      "expression", "gearId", "modifier", "gel", "lightMode", "role", "motivation", "pose"], where);
+    checkOptBools(item, ["lowCut", "beard", "lightOff", "solo"], where);
+    if (item.lightMode !== undefined && item.lightMode !== "continuous" && item.lightMode !== "flash")
+      badFile(`${where}.lightMode must be "continuous" or "flash"`);
+  });
+  const shots = input.shots;
+  if (shots !== undefined) {
+    if (!Array.isArray(shots) || shots.length > 500) badFile("shots must be a list of at most 500 shots");
+    shots.forEach((shot, idx) => {
+      if (!isRecord(shot)) badFile(`shots[${idx}] is not an object`);
+      for (const field of ["id", "cameraId", "name"] as const) {
+        if (typeof shot[field] !== "string" || (shot[field] as string).length > 500)
+          badFile(`shots[${idx}].${field} must be text`);
+      }
+      checkOptStrings(shot, ["notes", "status"], `shots[${idx}]`, 5000);
+    });
+  }
+  const keys = input.keys;
+  if (keys !== undefined) {
+    if (!isRecord(keys)) badFile("keys must be an object of keyframe lists");
+    const entries = Object.entries(keys);
+    if (entries.length > 500) badFile("keys has too many animated objects");
+    for (const [id, list] of entries) {
+      if (!Array.isArray(list) || list.length > 200) badFile(`keys.${id} must be a list of at most 200 keyframes`);
+      list.forEach((k, idx) => {
+        if (!isRecord(k)) badFile(`keys.${id}[${idx}] is not an object`);
+        for (const field of ["t", "x", "y", "rot"] as const) {
+          if (!finiteIn(k[field], -100000, 100000)) badFile(`keys.${id}[${idx}].${field} must be a finite number`);
+        }
+      });
+    }
+  }
+  const slots = input.lightingSlots;
+  if (slots !== undefined) {
+    if (!isRecord(slots) || (slots.active !== "A" && slots.active !== "B"))
+      badFile('lightingSlots.active must be "A" or "B"');
+    checkLightStates(slots.A, "lightingSlots.A");
+    checkLightStates(slots.B, "lightingSlots.B");
+  }
+  const doc = input as unknown as Doc;
+  return { ...doc, shots: doc.shots ?? [], keys: doc.keys ?? {} };
+}
+
 export function normalizeDoc(d: Doc): Doc {
-  const scene = clampRoomFt({ ...DEFAULT_SCENE, ...d.scene });
+  /* Defense in depth for non-import paths (recovery draft, saved sets):
+     a corrupted doc degrades to defaults instead of crashing the editor.
+     Imported files are stricter — validateSceneDoc rejects them outright. */
+  const rawScene: Record<string, unknown> = isRecord(d?.scene) ? d.scene : {};
+  const scene = clampRoomFt({ ...DEFAULT_SCENE, ...rawScene });
+  if (typeof scene.name !== "string") scene.name = DEFAULT_SCENE.name;
+  if (typeof scene.floor !== "string") scene.floor = DEFAULT_SCENE.floor;
+  scene.savedLooks = (Array.isArray(scene.savedLooks)
+    ? scene.savedLooks.filter(isRecord).map((l) => ({ ...l, states: Array.isArray(l.states) ? l.states.filter(isRecord) : [] }))
+    : []) as unknown as SavedLook[];
   /* Older saves predate cinematic environments — infer the location from
      the floor they were built on so their Frame keeps its background. */
-  if (!d.scene?.environment) {
+  if (!rawScene.environment) {
     scene.environment = scene.floor.includes("Asphalt") ? "street"
       : scene.floor.includes("Grass") ? "forest"
       : scene.floor.includes("Stage") ? "studio" : "room";
   }
-  const mappedItems = (d.items ?? []).map((i) => {
+  const rawItems = (Array.isArray(d?.items) ? d.items : [])
+    .filter((i) => isRecord(i) && typeof i.kind === "string" && typeof i.label === "string");
+  const mappedItems = rawItems.map((i) => {
       const base: Partial<Item> = {
         power: 200, tempK: 5600, pattern: "cardioid", aperture: 2.8, iso: 800, shutter: 50,
         price: 3000, rentPrice: 400, ownRent: "rent",
       };
       const merged = { ...base, ...i } as Item;
+      if (typeof merged.id !== "string" || !merged.id) merged.id = nid();
+      if (!Number.isFinite(merged.x)) merged.x = 0;
+      if (!Number.isFinite(merged.y)) merged.y = 0;
+      if (!Number.isFinite(merged.rot)) merged.rot = 0;
+      if (!Number.isFinite(merged.w) || merged.w <= 0) merged.w = 1.6;
+      if (!Number.isFinite(merged.h) || merged.h <= 0) merged.h = 1.6;
       if (merged.kind === "camera" && (!merged.bodyId || !merged.lensId)) {
         const body = bodyById(merged.label.toLowerCase().includes("drone") ? "dji-mavic3" : "sony-a7iv");
         const lens = lensById(body.defaultLens);
@@ -1319,20 +1486,30 @@ export function normalizeDoc(d: Doc): Doc {
   /* A/B lighting slots: the items on the plan are always the active slot,
      so refresh that slot from them; the other slot is kept as saved. */
   let lightingSlots: LightingSlots | undefined;
-  const rawSlots = d.lightingSlots;
-  if (rawSlots && (rawSlots.active === "A" || rawSlots.active === "B")) {
+  const rawSlots = d?.lightingSlots;
+  if (isRecord(rawSlots) && (rawSlots.active === "A" || rawSlots.active === "B")) {
     lightingSlots = {
       active: rawSlots.active,
-      A: Array.isArray(rawSlots.A) ? rawSlots.A : null,
-      B: Array.isArray(rawSlots.B) ? rawSlots.B : null,
+      A: Array.isArray(rawSlots.A) ? rawSlots.A.filter(isRecord) as LightSlotState[] : null,
+      B: Array.isArray(rawSlots.B) ? rawSlots.B.filter(isRecord) as LightSlotState[] : null,
     };
     lightingSlots[lightingSlots.active] = captureLightStates(mappedItems);
+  }
+  const rawKeys = isRecord(d?.keys) ? d.keys : {};
+  const keys: Record<string, Key[]> = {};
+  for (const [id, list] of Object.entries(rawKeys)) {
+    if (Array.isArray(list)) {
+      keys[id] = list.filter((k) => isRecord(k)
+        && Number.isFinite(k.t) && Number.isFinite(k.x)
+        && Number.isFinite(k.y) && Number.isFinite(k.rot)) as Key[];
+    }
   }
   return {
     scene,
     items: mappedItems,
-    shots: (d.shots ?? []).map((sh) => ({ ...( { status: "planned" } as Partial<Shot>), ...sh }) as Shot),
-    keys: d.keys ?? {},
+    shots: (Array.isArray(d?.shots) ? d.shots : []).filter(isRecord)
+      .map((sh) => ({ ...( { status: "planned" } as Partial<Shot>), ...sh }) as Shot),
+    keys,
     ...(lightingSlots ? { lightingSlots } : {}),
   };
 }
@@ -6170,8 +6347,14 @@ export function App() {
       const raw = localStorage.getItem("cbv-draft");
       if (!raw) return null;
       const p = JSON.parse(raw) as { doc?: Doc; savedAt?: number; savedId?: number | null } & Doc;
-      if (p.doc && Array.isArray(p.doc.items)) return { doc: normalizeDoc(p.doc), savedAt: p.savedAt ?? 0, savedId: p.savedId ?? null };
-      if (Array.isArray(p.items)) return { doc: normalizeDoc(p), savedAt: 0, savedId: null };
+      /* Corrupted draft (e.g. items:[null]) must degrade, never crash:
+         normalizeDoc drops malformed entries; anything worse throws here
+         and is caught below, leaving no recovery copy. */
+      if (p && isRecord(p.doc) && Array.isArray(p.doc.items))
+        return { doc: normalizeDoc(p.doc),
+          savedAt: Number.isFinite(p.savedAt) ? (p.savedAt as number) : 0,
+          savedId: Number.isFinite(p.savedId) ? (p.savedId as number) : null };
+      if (p && Array.isArray(p.items)) return { doc: normalizeDoc(p), savedAt: 0, savedId: null };
     } catch { /* no recovery copy */ }
     return null;
   });
@@ -6181,7 +6364,13 @@ export function App() {
   const [autosaveError, setAutosaveError] = useState<string | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [role, setRole] = useState<"owner" | "reviewer" | "admin">(() => {
-    try { const r = localStorage.getItem("cbv-role"); if (r === "reviewer" || r === "admin") return r; } catch { /* default owner */ }
+    /* Whitelist only: a tampered/corrupted cbv-role falls back to the demo
+       default instead of being trusted. (Demo switcher, not access
+       control — real role checks need server-side auth, future work.) */
+    try {
+      const r = localStorage.getItem("cbv-role");
+      if (r === "owner" || r === "reviewer" || r === "admin") return r;
+    } catch { /* default owner */ }
     return "owner";
   });
   const [savedId, setSavedId] = useState<number | null>(null);
@@ -7004,7 +7193,7 @@ export function App() {
     onSuccess: (r) => {
       if (!r.ok || !r.sceneName || r.sceneId == null || !r.data) { flash(r.message); return; }
       let parsed: Doc;
-      try { parsed = JSON.parse(r.data) as Doc; }
+      try { parsed = validateSceneDoc(JSON.parse(r.data) as unknown); }
       catch { flash("That share code's set could not be read — nothing was opened."); return; }
       loadDoc(parsed, r.sceneId);
       setActiveShareToken(shareCodeInput.trim());
@@ -7676,7 +7865,9 @@ export function App() {
     "Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work.",
     "Share codes are 128-bit random and revocable; stored passwords use",
     "salted PBKDF2 (prototype hashing). Do not call this secure or a",
-    "working login in viva.",
+    "working login in viva. Security checks so far are basic security",
+    "testing of the client app, not a penetration test; an OWASP ZAP scan",
+    "against a local preview is a future second opinion.",
     "",
     "SCOPE",
     "In v1: set builder, lighting + camera simulators, podcast acoustics,",
@@ -7767,7 +7958,7 @@ export function App() {
          position sweeps an arc toward the subject. */
       const r0 = clampN(Math.hypot(cam.x - tx, cam.y - ty), 8, 16);
       const a0 = Math.atan2(cam.y - ty, cam.x - tx);
-      camKeys = [0, 0.33, 0.66, 1].map((f, i) => {
+      camKeys = [0, 0.33, 0.66, 1].map((f) => {
         const a = a0 + (-30 + f * 44) * D2R;
         const r = r0 * (1 - f * 0.34);
         const p = clampPt(tx + Math.cos(a) * r, ty + Math.sin(a) * r);
@@ -8461,7 +8652,7 @@ export function App() {
           {[["NFR-01 · Performance", "Drag response ≤100 ms with up to 50 objects on the plan."],
             ["NFR-02 · Usability", "A new user builds a basic set within 10 minutes — templates, search, collapsible panels."],
             ["NFR-03 · Reliability", "Autosave every 30 seconds with a browser recovery copy, restored if newer than the server copy."],
-            ["NFR-04 · Security (prototype)", "Share codes are 128-bit random and revocable; passwords use salted PBKDF2. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work."]].map(([t, d]) => (
+            ["NFR-04 · Security (prototype)", "Share codes are 128-bit random and revocable; passwords use salted PBKDF2. Local prototype: roles demonstrate the workflow; there is no StudioSim login, and server-side authentication and role checks (bcrypt/Argon2) are future work. Checks so far are basic security testing of the client app, not a penetration test — an OWASP ZAP scan against a local preview is a future second opinion."]].map(([t, d]) => (
             <div key={t} className="border-t border-[var(--border)] pt-4">
               <h3 className="font-mono text-[12.5px] font-semibold text-[var(--accent)]">{t}</h3>
               <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--dim)]">{d}</p>
@@ -11697,14 +11888,23 @@ export function App() {
                 <input ref={importRef} type="file" accept="application/json" className="hidden" aria-label="Import scene JSON file"
                   onChange={(e) => {
                     const f = e.target.files?.[0]; if (!f) return;
+                    if (f.size > 2_000_000) {
+                      flash("That file is too large to be a scene JSON (over 2 MB) — your current set is unchanged.");
+                      e.target.value = ""; return;
+                    }
                     f.text().then((txt) => {
                       try {
-                        const parsed = JSON.parse(txt) as Doc;
-                        if (!Array.isArray(parsed.items) || !parsed.scene) throw new Error("bad file");
-                        loadDoc({ ...parsed, shots: parsed.shots ?? [], keys: parsed.keys ?? {} }, null);
+                        /* Validate the whole doc before loadDoc — a malformed
+                           file is rejected here, never partially loaded. */
+                        const parsed = validateSceneDoc(JSON.parse(txt) as unknown);
+                        loadDoc(parsed, null);
                         flash("Scene imported.");
-                      } catch { flash("That file is not a valid scene JSON."); }
-                    });
+                      } catch (err) {
+                        const reason = err instanceof Error && err.message.startsWith("bad file: ")
+                          ? err.message.slice("bad file: ".length) : "it is not valid scene JSON";
+                        flash(`Import rejected — ${reason}. Your current set is unchanged.`);
+                      }
+                    }).catch(() => flash("That file could not be read — your current set is unchanged."));
                     e.target.value = "";
                   }} />
               </div>
