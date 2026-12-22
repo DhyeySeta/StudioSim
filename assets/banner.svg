@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320">
+<rect width="1200" height="320" fill="#f7f2e7"/>
+<g stroke="#d8cdb8"><path d="M0 40H1200M0 80H1200M0 120H1200M0 160H1200M0 200H1200M0 240H1200M0 280H1200"/><path d="M80 0V320M160 0V320M240 0V320M320 0V320M400 0V320M480 0V320M560 0V320M640 0V320M720 0V320M800 0V320M880 0V320M960 0V320M1040 0V320M1120 0V320"/></g>
+<rect x="48" y="48" width="1104" height="224" fill="none" stroke="#1c1917" stroke-width="2"/>
+<text x="80" y="130" font-family="Georgia,serif" font-size="72" fill="#1c1917">StudioSim</text>
+<text x="82" y="180" font-family="monospace" font-size="22" letter-spacing="3" fill="#b45309">PLAN THE SHOOT BEFORE YOU ROLL</text>
+<text x="82" y="225" font-family="sans-serif" font-size="20" fill="#57534e">Virtual photography &amp; podcast studio simulator · Real gear · Real physics</text>
+<g transform="translate(980 160)"><circle r="62" fill="none" stroke="#1c1917" stroke-width="3"/><circle r="24" fill="none" stroke="#b45309" stroke-width="3"/><path d="M0-62 L20-20 M54-31 L20 8 M54 31 L-6 24 M0 62 L-20 20 M-54 31 L-20-8 M-54-31 L6-24" stroke="#1c1917" stroke-width="3"/></g>
+</svg>

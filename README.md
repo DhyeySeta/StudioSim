@@ -1,3 +1,11 @@
+![StudioSim](assets/banner.svg)
+
+[![CI](https://github.com/DhyeySeta/StudioSim/actions/workflows/ci.yml/badge.svg)](https://github.com/DhyeySeta/StudioSim/actions/workflows/ci.yml)
+![React](https://img.shields.io/badge/React-19-1c1917)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.6-1c1917)
+![Vite](https://img.shields.io/badge/Vite-7-1c1917)
+![License](https://img.shields.io/badge/License-MIT-b45309)
+
 # StudioSim — Virtual Shoot & Podcast Studio
 
 **Plan the shoot before you roll.** StudioSim lets you build a virtual film /
@@ -90,6 +98,13 @@ StudioSim-Local/
 ├── START-WINDOWS.bat     # one-click local server (Windows)
 └── START-MAC.command     # one-click local server (macOS)
 ```
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) — data flow and key formulas
+- [Requirements](docs/REQUIREMENTS.md) — FR/NFR traceability
+- [Demo script](docs/DEMO.md) — 5-minute class demonstration
+- [Contributing](CONTRIBUTING.md)
 
 ## Notes
 
