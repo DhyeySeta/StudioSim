@@ -846,7 +846,7 @@ function GearDropdown(props: {
   useEffect(() => {
     if (!open) return;
     const openedAt = Date.now();
-    searchRef.current?.focus({ preventScroll: true });
+    if (window.matchMedia("(pointer: fine)").matches) searchRef.current?.focus({ preventScroll: true });
     const onPointer = (e: PointerEvent) => {
       const t = e.target as Node;
       if (!panelRef.current?.contains(t) && !triggerRef.current?.contains(t)) close();
@@ -895,7 +895,7 @@ function GearDropdown(props: {
       </button>
       {open && pos && (
         <div ref={panelRef}
-          className="ss-pop fixed z-[70] flex flex-col overflow-hidden rounded-[4px] border border-[var(--border)] bg-[var(--surface)] shadow-[7px_7px_0_rgba(29,25,18,0.14)]"
+          className="ss-pop ss-gear-panel fixed z-[70] flex flex-col overflow-hidden rounded-[4px] border border-[var(--border)] bg-[var(--surface)] shadow-[7px_7px_0_rgba(29,25,18,0.14)]"
           style={{ left: pos.left, width: pos.width, top: pos.top, bottom: pos.bottom, maxHeight: pos.maxHeight }}
           onKeyDown={(e) => {
             if (e.key === "Escape") { e.stopPropagation(); close(true); return; }
@@ -4334,6 +4334,9 @@ function ItemShape({ it, selected, showCones, dimmed = false }:
   const hw = Math.max(it.w, 1.8) / 2, hh = Math.max(it.h, 1.8) / 2;
   return (
     <g transform={`translate(${it.x} ${it.y}) rotate(${it.rot})`}>
+      {/* generous invisible touch target so small gear is tappable on a phone */}
+      <rect x={-Math.max(it.w, 3.4) / 2} y={-Math.max(it.h, 3.4) / 2}
+        width={Math.max(it.w, 3.4)} height={Math.max(it.h, 3.4)} fill="transparent" />
       {showCones && it.kind === "camera" && (() => {
         const len = coneLen(it.focal, camCrop(it)), half = fovDeg(it) / 2 * D2R;
         const ex = Math.sin(half) * len, ey = -Math.cos(half) * len;
@@ -4694,7 +4697,8 @@ function ItemShape({ it, selected, showCones, dimmed = false }:
       )}
       {selected && (
         <g data-export-hide="1">
-          <circle data-rotate-handle="1" cx="0" cy={-hh - 2.5} r="0.92"
+          <circle data-rotate-handle="1" cx="0" cy={-hh - 2.5} r="2" fill="transparent" />
+          <circle data-rotate-handle="1" cx="0" cy={-hh - 2.5} r="1.18"
             fill="#b45309" stroke="#fff7e8" strokeWidth="0.16" style={{ cursor: "grab" }} />
           <text x="0" y={-hh - 2.14} textAnchor="middle" fontSize="1.15" fontWeight="700" fill="#fff7e8" pointerEvents="none">↻</text>
         </g>
@@ -5389,7 +5393,7 @@ type RightTab = "details" | "shots" | "checks" | "studio";
 type MobilePanel = "plan" | "library" | "frame" | "details";
 /** Default plan zoom: fill a laptop canvas, stay readable on a phone. */
 const FIT_ZOOM = typeof window !== "undefined" && window.innerWidth >= 1700 ? 2.1
-  : typeof window !== "undefined" && window.innerWidth >= 1024 ? 1.85 : 1.3;
+  : typeof window !== "undefined" && window.innerWidth >= 1024 ? 1.85 : 1.12;
 
 export function App() {
   const queryClient = useQueryClient();
@@ -5553,6 +5557,7 @@ export function App() {
   const [aiNote, setAiNote] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const presentDollyRef = useRef(false);
+  const presentTouchRef = useRef<{ x: number; y: number } | null>(null);
   const [clientViewOnly, setClientViewOnly] = useState(false);
   const viewOnly = role === "reviewer" || clientViewOnly;
   const canEdit = !viewOnly;
@@ -5573,6 +5578,14 @@ export function App() {
     type: "move" | "rotate" | "draw" | "pan"; id?: string;
     startX: number; startY: number; origX: number; origY: number; origRot: number;
     panX: number; panY: number; moved: boolean;
+    clientX: number; clientY: number; scale: number; tapDeselect?: boolean;
+  }>(null);
+  /* Multi-touch plan gestures: track every active pointer so a second
+     finger turns a drag into pinch-zoom + two-finger pan. */
+  const planPointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<null | {
+    d0: number; z0: number; pan0: { x: number; y: number };
+    mid0: { x: number; y: number }; anchor: { x: number; y: number }; scale0: number;
   }>(null);
   const [drawPreview, setDrawPreviewState] = useState<null | { x1: number; y1: number; x2: number; y2: number }>(null);
   const drawPreviewRef = useRef<typeof drawPreview>(null);
@@ -5757,8 +5770,26 @@ export function App() {
     flash(`${def.name} attached — ${patternLabel(def.pattern)}, ${def.freq}, gain set to the recommended ${def.recGain} dB.`);
   };
 
-  /* plan coordinates */
-  const vbW = 68 / zoom, vbH = 44 / zoom;
+  /* plan coordinates — the viewBox follows the canvas aspect so a portrait
+     phone fills the width with the room instead of letterboxing it small. */
+  const [planAspect, setPlanAspect] = useState(() =>
+    typeof window !== "undefined" ? Math.max(0.4, Math.min(2.4, window.innerWidth / Math.max(1, window.innerHeight))) : 1.5);
+  useEffect(() => {
+    const measure = () => {
+      const r = svgRef.current?.getBoundingClientRect();
+      if (r && r.width > 40 && r.height > 40) {
+        const a = Math.max(0.4, Math.min(2.4, r.width / r.height));
+        setPlanAspect((prev) => (Math.abs(prev - a) > 0.02 ? a : prev));
+      }
+    };
+    measure();
+    const t = window.setTimeout(measure, 80);
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+    return () => { window.clearTimeout(t); window.removeEventListener("resize", measure); window.removeEventListener("orientationchange", measure); };
+  }, [screen, mobilePanel]);
+  const vbW = (planAspect < 1 ? 46 : 68) / zoom;
+  const vbH = vbW / planAspect;
   const vbX = pan.x - vbW / 2, vbY = pan.y - vbH / 2;
   const planRectRef = useRef<DOMRect | null>(null);
   const toPlan = (e: { clientX: number; clientY: number }) => {
@@ -5788,42 +5819,89 @@ export function App() {
     zoomAnimRef.current = requestAnimationFrame(step);
   };
 
+  /** Register a plan pointer; a second finger starts pinch-zoom/pan and
+      cancels any single-finger drag so the set never jumps. */
+  const beginPlanPointer = (e: RPE): boolean => {
+    planPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (planPointersRef.current.size < 2) return false;
+    const [a, b] = [...planPointersRef.current.values()];
+    if (!a || !b) return false;
+    dragRef.current = null;
+    setDrawPreview(null);
+    setAlignGuides({ v: [], h: [] });
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const anchor = toPlan({ clientX: mid.x, clientY: mid.y });
+    pinchRef.current = {
+      d0: Math.max(24, Math.hypot(a.x - b.x, a.y - b.y)), z0: zoom,
+      pan0: { ...pan }, mid0: mid, anchor: { x: anchor.x, y: anchor.y },
+      scale0: anchor.scale ?? 8,
+    };
+    return true;
+  };
+  const applyPinch = () => {
+    const pinch = pinchRef.current;
+    const pts = [...planPointersRef.current.values()];
+    if (!pinch || pts.length < 2) return;
+    const [a, b] = pts;
+    if (!a || !b) return;
+    const d = Math.max(24, Math.hypot(a.x - b.x, a.y - b.y));
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const nz = Math.min(3.2, Math.max(0.45, pinch.z0 * (d / pinch.d0)));
+    const scaleNew = pinch.scale0 * (nz / pinch.z0);
+    setZoom(nz);
+    setPan({
+      x: pinch.anchor.x - (pinch.anchor.x - pinch.pan0.x) * (pinch.z0 / nz) - (mid.x - pinch.mid0.x) / scaleNew,
+      y: pinch.anchor.y - (pinch.anchor.y - pinch.pan0.y) * (pinch.z0 / nz) - (mid.y - pinch.mid0.y) / scaleNew,
+    });
+  };
+
   const onItemDown = (e: RPE, it: Item) => {
-    if (e.button !== 0) return; // middle/right drag pans (handled on the plan)
+    if (e.pointerType === "mouse" && e.button !== 0) return; // middle/right drag pans (handled on the plan)
     e.stopPropagation();
     planRectRef.current = svgRef.current?.getBoundingClientRect() ?? null;
+    if (beginPlanPointer(e)) return;
     const p = toPlan(e);
-    const isHandle = (e.target as Element).getAttribute("data-rotate-handle") === "1";
     setSelectedId(it.id);
     if (it.kind === "camera") setVfCamId(it.id);
+    if (viewOnly || tool === "wall" || tool === "road") return;
+    const isHandle = (e.target as Element).getAttribute("data-rotate-handle") === "1";
     pushHistory(`Move / rotate ${it.label}`);
     dragRef.current = {
       type: isHandle ? "rotate" : "move", id: it.id,
       startX: p.x, startY: p.y, origX: it.x, origY: it.y, origRot: it.rot,
       panX: pan.x, panY: pan.y, moved: false,
+      clientX: e.clientX, clientY: e.clientY, scale: p.scale ?? 8,
     };
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
   };
   const onPlanDown = (e: RPE) => {
     planRectRef.current = svgRef.current?.getBoundingClientRect() ?? null;
+    if (beginPlanPointer(e)) return;
     const p = toPlan(e);
-    if (tool === "wall" || tool === "road") {
-      dragRef.current = { type: "draw", startX: snapV(p.x), startY: snapV(p.y), origX: 0, origY: 0, origRot: 0, panX: pan.x, panY: pan.y, moved: false };
+    const base = {
+      startX: p.x, startY: p.y, origX: 0, origY: 0, origRot: 0,
+      panX: pan.x, panY: pan.y, moved: false,
+      clientX: e.clientX, clientY: e.clientY, scale: p.scale ?? 8,
+    };
+    if (!viewOnly && (tool === "wall" || tool === "road")) {
+      dragRef.current = { ...base, type: "draw", startX: snapV(p.x), startY: snapV(p.y) };
       setDrawPreview({ x1: snapV(p.x), y1: snapV(p.y), x2: snapV(p.x), y2: snapV(p.y) });
       return;
     }
-    if (tool === "pan" || e.button === 1 || e.button === 2) {
-      dragRef.current = { type: "pan", startX: p.x, startY: p.y, origX: 0, origY: 0, origRot: 0, panX: pan.x, panY: pan.y, moved: false };
-      return;
-    }
-    setSelectedId(null);
+    /* One finger on empty plan pans (select tool too); a clean tap with no
+       travel still deselects, decided on pointer-up. */
+    dragRef.current = {
+      ...base, type: "pan",
+      tapDeselect: tool === "select" && e.button === 0,
+    };
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
   };
   const dragRafRef = useRef(0);
   const dragPointRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const applyPlanMove = (pt: { clientX: number; clientY: number }) => {
     const drag = dragRef.current; if (!drag) return;
     const p = toPlan(pt);
-    drag.moved = true;
+    if (Math.hypot(pt.clientX - drag.clientX, pt.clientY - drag.clientY) > 5) drag.moved = true;
     if (drag.type === "move" && drag.id) {
       const moving = items.find((i) => i.id === drag.id);
       let nx = snapV(drag.origX + (p.x - drag.startX));
@@ -5857,7 +5935,12 @@ export function App() {
       const fr = Math.round(rot) % 360;
       if (it.rot !== fr) updateItem(drag.id, { rot: fr });
     } else if (drag.type === "pan") {
-      setPan({ x: drag.panX - (p.x - drag.startX), y: drag.panY - (p.y - drag.startY) });
+      if (!drag.moved) return; // still a possible tap
+      /* Client-delta pan: stable regardless of the pan state mid-gesture. */
+      setPan({
+        x: drag.panX - (pt.clientX - drag.clientX) / drag.scale,
+        y: drag.panY - (pt.clientY - drag.clientY) / drag.scale,
+      });
     } else if (drag.type === "draw") {
       setDrawPreview({ x1: drag.startX, y1: drag.startY, x2: snapV(p.x), y2: snapV(p.y) });
     }
@@ -5865,6 +5948,10 @@ export function App() {
   /** Pointer events can fire far faster than the display refreshes; keep only
       the latest point and apply it once per animation frame (60fps drag). */
   const onPlanMove = (e: RPE) => {
+    if (planPointersRef.current.has(e.pointerId)) {
+      planPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    if (pinchRef.current) { applyPinch(); return; }
     if (!dragRef.current) return;
     dragPointRef.current = { clientX: e.clientX, clientY: e.clientY };
     if (dragRafRef.current) return;
@@ -5874,13 +5961,18 @@ export function App() {
       if (pt) applyPlanMove(pt);
     });
   };
-  const onPlanUp = () => {
+  const onPlanUp = (e?: RPE) => {
+    if (e) planPointersRef.current.delete(e.pointerId);
+    else planPointersRef.current.clear();
+    if (planPointersRef.current.size < 2) pinchRef.current = null;
+    if (pinchRef.current) return;
     cancelAnimationFrame(dragRafRef.current); dragRafRef.current = 0;
     const pendingPt = dragPointRef.current; dragPointRef.current = null;
     if (pendingPt && dragRef.current) applyPlanMove(pendingPt);
     planRectRef.current = null;
     const drag = dragRef.current; dragRef.current = null;
     setAlignGuides({ v: [], h: [] });
+    if (drag?.type === "pan" && drag.tapDeselect && !drag.moved) setSelectedId(null);
     if (drag?.type === "draw" && drawPreviewRef.current) {
       const { x1, y1, x2, y2 } = drawPreviewRef.current;
       const len = Math.hypot(x2 - x1, y2 - y1);
@@ -7804,7 +7896,7 @@ export function App() {
         </div>)}
       </>) : (<>
       {/* header — logo lockup, scene name, autosave pill, primary actions */}
-      <header className="relative z-30 flex h-[58px] items-center gap-2.5 border-b-2 border-[var(--ink)] bg-[var(--surface)] px-3 pt-safe lg:px-4">
+      <header className="relative z-30 flex min-h-[58px] items-center gap-1.5 border-b-2 border-[var(--ink)] bg-[var(--surface)] px-2.5 pt-safe sm:gap-2.5 sm:px-3 lg:px-4">
         <div className="flex items-center gap-2.5">
           <LogoMark size={37} />
           <span className="leading-none">
@@ -7840,7 +7932,7 @@ export function App() {
           <button type="button" className="hidden items-center gap-1.5 rounded-[3px] border border-[var(--ink)] px-4 py-2 text-[13px] font-bold text-[var(--text)] hover:bg-[var(--surface2)] sm:flex"
             title="Share this set for client review"
             onClick={() => setModal("review")}><IconMemo name="share" size={15} />Share</button>
-          <button type="button" className="flex items-center gap-1.5 px-3 py-2 text-[13px] font-bold text-[var(--dim)] underline decoration-transparent underline-offset-4 hover:text-[var(--text)] hover:decoration-[var(--accent-bright)]"
+          <button type="button" className="hidden items-center gap-1.5 px-3 py-2 text-[13px] font-bold text-[var(--dim)] underline decoration-transparent underline-offset-4 hover:text-[var(--text)] hover:decoration-[var(--accent-bright)] sm:flex"
             title="Export the plan, shot list, equipment or scene file"
             onClick={() => setModal("file")}><IconMemo name="download" size={15} /><span className="hidden sm:inline">Export</span></button>
           <button type="button" className={btnActive} disabled={saveMut.isPending || !canEdit}
@@ -7854,7 +7946,12 @@ export function App() {
             {moreOpen && (<>
               <button type="button" aria-label="Close menu" className="fixed inset-0 z-30 cursor-default"
                 onClick={() => setMoreOpen(false)} />
-              <div role="menu" className="ss-pop absolute right-0 top-full z-40 mt-2 w-64 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-[7px_7px_0_rgba(29,25,18,0.14)]">
+              <div role="menu" className="ss-pop absolute right-0 top-full z-40 mt-2 max-h-[calc(100dvh-5rem)] w-64 overflow-y-auto overscroll-contain rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-[7px_7px_0_rgba(29,25,18,0.14)]">
+                <button type="button" role="menuitem"
+                  className="flex w-full items-center gap-2.5 rounded-[2px] px-3 py-2 text-left text-[13.5px] font-medium hover:bg-[var(--surface2)] sm:hidden"
+                  onClick={() => { setModal("file"); setMoreOpen(false); }}>
+                  <span className="text-[var(--dim)]"><IconMemo name="download" size={17} strokeWidth={1.5} /></span>Export &amp; file
+                </button>
                 {([["templates", "Templates", "templates"], ["saved", "Open saved set", "folder"],
                   ["storyboard", "Storyboard", "film"], ["equipment", "Equipment & budget", "gear"],
                   ["callsheet", "Call sheet", "clipboard"], ["review", "Share / client review", "share"],
@@ -8165,7 +8262,7 @@ export function App() {
               className="ss-plan-svg absolute inset-0 h-full w-full touch-none select-none"
               style={{ background: floorTint, cursor: tool === "pan" ? "grab" : tool === "select" ? "default" : "crosshair" }}
               role="application" aria-label="Floor plan grid. Drag items to block the scene."
-              onPointerDown={viewOnly ? undefined : onPlanDown} onPointerMove={viewOnly ? undefined : onPlanMove} onPointerUp={viewOnly ? undefined : onPlanUp}
+              onPointerDown={onPlanDown} onPointerMove={onPlanMove} onPointerUp={onPlanUp} onPointerCancel={onPlanUp}
               onContextMenu={(e) => e.preventDefault()}
               onWheel={(e) => {
                 // Coalesce wheel bursts into one zoom step per frame.
@@ -8287,7 +8384,7 @@ export function App() {
                     + (scene.houseLights ? 0.05 : 0))} />
               </g>
               {sortedItems.map((it) => (
-                <g key={it.id} className="plan-item" onPointerDown={viewOnly ? undefined : (e) => onItemDown(e, it)}>
+                <g key={it.id} className="plan-item" onPointerDown={(e) => onItemDown(e, it)}>
                   <title>{it.label}{it.kind === "camera" ? ` — ${bodyById(it.bodyId).name} + ${lensById(it.lensId).short} @ ${it.focal}mm` : ""} (drag to move, R to rotate)</title>
                   <ItemShapeMemo it={it} selected={it.id === selectedId} showCones={showCones}
                     dimmed={it.kind === "light" && anySolo && !it.solo} />
@@ -8313,34 +8410,34 @@ export function App() {
               <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="url(#paper-vig)" pointerEvents="none" />
             </svg>
             {/* floating tools */}
-            <div className="absolute left-1/2 top-3 z-10 flex max-w-[calc(100%-0.75rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-[3px] border border-[var(--border)] bg-[var(--surface)] p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 [&_button]:whitespace-nowrap">
+            <div className="absolute left-1/2 top-3 z-10 flex w-[calc(100%-0.75rem)] max-w-[calc(100%-0.75rem)] -translate-x-1/2 items-center justify-between gap-0.5 overflow-x-auto sm:w-auto rounded-[3px] border border-[var(--border)] bg-[var(--surface)] p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 [&_button]:whitespace-nowrap">
               {([["select", "↖", "Select", "Select and drag items (V)"], ["wall", "━", "Wall", "Drag on the plan to draw a wall"],
                 ["road", "║", "Road", "Drag on the plan to lay a road"], ["pan", "✥", "Pan", "Drag to pan the plan (H)"]] as [Tool, string, string, string][]).map(([t, icon, label, tip]) => (
                 <button key={t} type="button" aria-pressed={tool === t} aria-label={`${label} tool`} title={tip}
-                  className={`rounded-[3px] px-2.5 py-1.5 text-[11.5px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out sm:px-3.5 sm:text-[12.5px] ${tool === t
+                  className={`rounded-[3px] px-1.5 py-1.5 text-[11.5px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out sm:px-3.5 sm:text-[12.5px] ${tool === t
                     ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"}`}
                   onClick={() => setTool(t)}><span aria-hidden className="mr-1">{icon}</span>{label}</button>
               ))}
               <span className="mx-1 h-4 w-px bg-[var(--border)]" aria-hidden />
-              <button type="button" className="rounded-[3px] px-2 py-1.5 text-[13px] font-bold text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] disabled:opacity-35 sm:px-2.5"
+              <button type="button" className="min-w-0 rounded-[3px] px-1.5 py-1.5 text-[13px] font-bold text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] disabled:opacity-35 sm:px-2.5"
                 disabled={!past.length} onClick={undo} aria-label="Undo" title="Undo (Ctrl/⌘+Z)">↩</button>
-              <button type="button" className="rounded-[3px] px-2 py-1.5 text-[13px] font-bold text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] disabled:opacity-35 sm:px-2.5"
+              <button type="button" className="min-w-0 rounded-[3px] px-1.5 py-1.5 text-[13px] font-bold text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] disabled:opacity-35 sm:px-2.5"
                 disabled={!future.length} onClick={redo} aria-label="Redo" title="Redo (Ctrl/⌘+Shift+Z)">↪</button>
-              <button type="button" className="grid place-items-center rounded-[3px] px-2 py-1.5 text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"
+              <button type="button" className="hidden place-items-center rounded-[3px] px-2 py-1.5 text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] min-[480px]:grid"
                 onClick={() => setModal("history")} aria-label="Undo history list" title="Undo history — jump to any earlier state">
                 <IconMemo name="clock" size={15} /></button>
-              <button type="button" className="grid place-items-center rounded-[3px] px-2 py-1.5 text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"
+              <button type="button" className="hidden place-items-center rounded-[3px] px-2 py-1.5 text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] min-[480px]:grid"
                 onClick={() => { setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}
                 aria-label="Search sets, templates and gear (Ctrl K)" title="Search everything (Ctrl/⌘+K)">
                 <IconMemo name="search" size={15} /></button>
               <div className="relative">
                 <button type="button" aria-haspopup="true" aria-expanded={viewOpen} title="Snap, cones and grid"
-                  className="rounded-[3px] px-2.5 py-1.5 text-[11.5px] font-bold text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] sm:px-3.5 sm:text-[12.5px]"
+                  className="min-w-0 rounded-[3px] px-1.5 py-1.5 text-[11.5px] font-bold text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] sm:px-3.5 sm:text-[12.5px]"
                   onClick={() => setViewOpen(!viewOpen)}>View</button>
                 {viewOpen && (<>
                   <button type="button" aria-label="Close view options" className="fixed inset-0 z-10 cursor-default"
                     onClick={() => setViewOpen(false)} />
-                  <div className="ss-pop absolute right-0 top-full z-20 mt-2 w-52 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-2 shadow-[7px_7px_0_rgba(29,25,18,0.14)]">
+                  <div className="ss-pop ss-view-menu absolute right-0 top-full z-20 mt-2 w-52 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-2 shadow-[7px_7px_0_rgba(29,25,18,0.14)]">
                     {([["Snap to grid", snap, setSnap], ["Camera & light cones", showCones, setShowCones],
                       ["Grid", showGrid, setShowGrid]] as [string, boolean, (v: boolean) => void][]).map(([label, val, set]) => (
                       <label key={label} className="flex cursor-pointer items-center justify-between gap-2 rounded-[4px] px-2.5 py-2 text-[13px] font-medium hover:bg-[var(--surface2)]">
@@ -8386,12 +8483,12 @@ export function App() {
                     onClick={() => updateScene({ units: u })}>{u}</button>
                 ))}
               </div>
-              <span className="font-mono font-semibold">{scene.units === "ft" ? "5 ft" : "1.5 m"}</span>
-              <span aria-hidden className="h-1.5 border-b-2 border-l-2 border-r-2 border-[var(--text)]"
+              <span className="hidden font-mono font-semibold min-[480px]:inline">{scene.units === "ft" ? "5 ft" : "1.5 m"}</span>
+              <span aria-hidden className="hidden h-1.5 border-b-2 border-l-2 border-r-2 border-[var(--text)] min-[480px]:block"
                 style={{ width: `${(5 / vbW) * 100 * 0.9}px`, minWidth: 28 }} />
             </div>
             <div className="absolute bottom-3 right-3 flex items-center gap-0.5 rounded-[3px] border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1">
-              <span className="px-1.5 font-mono text-[12px] font-semibold text-[var(--dim)]">{Math.round(zoom / FIT_ZOOM * 100)}%</span>
+              <span className="hidden px-1.5 font-mono text-[12px] font-semibold text-[var(--dim)] min-[480px]:inline">{Math.round(zoom / FIT_ZOOM * 100)}%</span>
               <button type="button" className={btn} aria-label="Zoom out" title="Zoom out ( − )" onClick={() => animateZoom(Math.max(0.45, zoom * 0.8))}>−</button>
               <button type="button" className={btn} title="Fit the room ( 0 )" onClick={() => animateZoom(FIT_ZOOM, { x: 0, y: 0 })}>Fit</button>
               <button type="button" className={btn} aria-label="Zoom in" title="Zoom in ( + )" onClick={() => animateZoom(Math.min(3.2, zoom * 1.25))}>+</button>
@@ -8401,6 +8498,8 @@ export function App() {
                 <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: selected.color }} />
                 <span className="truncate font-bold">{selected.label}</span>
                 <span className="hidden whitespace-nowrap font-mono text-[11.5px] text-[var(--dim)] md:inline">{fmtLen(selected.x, scene.units)}, {fmtLen(-selected.y, scene.units)} · {selected.rot}°</span>
+                <button type="button" className={`${btn} font-bold lg:hidden`} aria-label="Edit selected item details"
+                  onClick={() => setMobilePanel("details")}>Edit</button>
                 <button type="button" className={btn} aria-label="Rotate selected item" title="Rotate 15° (R)"
                   onClick={() => updateItem(selected.id, { rot: (selected.rot + 15) % 360 })}>↻</button>
                 <button type="button" className={btn} aria-label="Duplicate selected item" title="Duplicate (Ctrl/⌘+D)"
@@ -8484,7 +8583,7 @@ export function App() {
                   <label htmlFor="vf-focal" className="shrink-0 font-bold text-[var(--dim)]">Focal</label>
                   <input id="vf-focal" type="range" min={lensById(vfCam.lensId).minF} max={lensById(vfCam.lensId).maxF} step={1} value={vfCam.focal}
                     disabled={lensById(vfCam.lensId).minF === lensById(vfCam.lensId).maxF}
-                    aria-label="Focal length in millimetres" className="min-w-[104px] flex-1"
+                    aria-label="Focal length in millimetres" className="min-w-[150px] flex-1 max-lg:order-first max-lg:basis-full"
                     onChange={(e) => updateItem(vfCam.id, { focal: Number(e.target.value) })} />
                   <span className="shrink-0 whitespace-nowrap font-mono text-[12px] font-semibold">{vfCam.focal}mm · {effFocal(vfCam)}eq</span>
                   {[24, 35, 50, 85].filter((f) => f >= lensById(vfCam.lensId).minF && f <= lensById(vfCam.lensId).maxF).map((f) => (
@@ -9470,7 +9569,7 @@ export function App() {
         <div className="ss-backdrop fixed inset-0 z-50 flex items-end justify-center bg-[#241a0c]/50 p-3 sm:items-center"
           role="dialog" aria-modal="true" aria-label={modal}
           onClick={(e) => { if (e.target === e.currentTarget) setModal(null); }}>
-          <div className={`ss-rise max-h-[88vh] w-full overflow-y-auto overscroll-contain rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[7px_7px_0_rgba(29,25,18,0.14)] sm:p-7 ${modal === "project" || modal === "wow" || modal === "report" ? "max-w-5xl" : modal === "storyboard" || modal === "compare" || modal === "recipes" ? "max-w-3xl" : "max-w-xl"}`}>
+          <div className={`ss-rise ss-modal-panel max-h-[88dvh] w-full overflow-y-auto overscroll-contain rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[7px_7px_0_rgba(29,25,18,0.14)] sm:p-7 ${modal === "project" || modal === "wow" || modal === "report" ? "max-w-5xl" : modal === "storyboard" || modal === "compare" || modal === "recipes" ? "max-w-3xl" : "max-w-xl"}`}>
             <div className="mb-3 flex items-start justify-between gap-3">
               <h2 className="font-display text-[23px] tracking-[0.03em]">
                 {modal === "templates" ? "Start a scene" : modal === "help" ? "How StudioSim works"
@@ -9664,11 +9763,11 @@ export function App() {
                         aria-label={`Buying everything costs ${fmtINR(buyAll)}. Renting everything for ${shootDays} days costs ${fmtINR(rentTotal)}.`}>
                         {([["Buy everything", buyAll, "var(--ink)"], [`Rent everything × ${shootDays}d`, rentTotal, "var(--accent-bright)"]] as [string, number, string][]).map(([label, val, color]) => (
                           <div key={label} className="flex items-center gap-3">
-                            <span className="w-36 shrink-0 text-[12px] font-semibold">{label}</span>
+                            <span className="w-28 shrink-0 text-[12px] font-semibold sm:w-36">{label}</span>
                             <span className="h-5 min-w-0 flex-1 bg-[var(--surface)] ring-1 ring-[var(--border)]">
                               <span className="block h-full transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out duration-300" style={{ width: `${Math.max(1.5, (val / maxBar) * 100)}%`, background: color }} />
                             </span>
-                            <span className="w-28 shrink-0 text-right font-mono text-[12px] font-semibold">{fmtINR(val)}</span>
+                            <span className="shrink-0 text-right font-mono text-[12px] font-semibold sm:w-28">{fmtINR(val)}</span>
                           </div>
                         ))}
                       </div>
@@ -9682,13 +9781,13 @@ export function App() {
                         <p className="ss-kicker !text-[10px] text-[var(--dim)]">Biggest items — buy (ink) vs rent × {shootDays}d (amber)</p>
                         <div className="mt-2 space-y-1.5">
                           {top.map((r) => (
-                            <div key={r.key} className="flex items-center gap-3">
-                              <span className="w-44 shrink-0 truncate text-[11.5px] font-medium" title={r.name}>{r.name}</span>
+                            <div key={r.key} className="flex items-center gap-2 sm:gap-3">
+                              <span className="w-24 shrink-0 truncate text-[11.5px] font-medium sm:w-44" title={r.name}>{r.name}</span>
                               <span className="min-w-0 flex-1 space-y-0.5">
                                 <span className="block h-2 bg-[var(--ink)]" style={{ width: `${Math.max(1, (r.price / topMax) * 100)}%` }} />
                                 <span className="block h-2 bg-[var(--accent-bright)]" style={{ width: `${Math.max(1, ((r.rent * shootDays) / topMax) * 100)}%` }} />
                               </span>
-                              <span className="w-36 shrink-0 text-right font-mono text-[11px] text-[var(--dim)]">
+                              <span className="shrink-0 text-right font-mono text-[10.5px] text-[var(--dim)] sm:w-36 sm:text-[11px]">
                                 {fmtINR(r.price)} · {fmtINR(r.rent * shootDays)}</span>
                             </div>
                           ))}
@@ -10868,7 +10967,7 @@ export function App() {
           <div role="dialog" aria-modal="true" aria-label="StudioSim presentation mode"
             className="ss-present-bg fixed inset-0 z-[80] flex flex-col overflow-hidden text-[#fff7e8]">
             {/* progress segments */}
-            <div className="relative flex gap-1 px-5 pt-5 sm:px-8" aria-hidden>
+            <div className="relative flex gap-1 px-5 sm:px-8" style={{ paddingTop: "calc(1.25rem + env(safe-area-inset-top, 0px))" }} aria-hidden>
               {presentMeta.map((_, i) => (
                 <span key={i} className="relative h-[3px] flex-1 overflow-hidden bg-[#332a1b]">
                   {i < presentStep && <span className="absolute inset-0 bg-[#f5b95e]" />}
@@ -10878,10 +10977,10 @@ export function App() {
                 </span>
               ))}
             </div>
-            <header className="relative flex items-center gap-3 px-5 py-4 sm:px-8">
+            <header className="relative flex items-center gap-2 px-4 py-4 sm:gap-3 sm:px-8">
               <LogoMark size={38} />
               <span className="leading-none">
-                <span className="font-display block text-[22px] font-semibold">StudioSim</span>
+                <span className="font-display hidden text-[22px] font-semibold min-[480px]:block">StudioSim</span>
                 <span className="ss-kicker mt-1 hidden !text-[8.5px] text-[#f5b95e] sm:block">Software Engineering · Chapter 1</span>
               </span>
               <span className="ml-auto flex items-center gap-2">
@@ -10899,14 +10998,25 @@ export function App() {
                   onClick={() => { if (!presentNotes) setPresentAuto(false); setPresentNotes(!presentNotes); }}>Notes</button>
                 <button type="button" aria-pressed={presentAuto} aria-label="Toggle presentation auto-play"
                   className="shrink-0 whitespace-nowrap rounded-[3px] border border-[#57492e] px-3.5 py-2 text-[12.5px] font-bold text-[#eec27a] hover:border-[#f5b95e] sm:px-4"
-                  onClick={() => setPresentAuto(!presentAuto)}>{presentAuto ? "❚❚ Auto-play on" : "▶ Auto-play"}</button>
+                  onClick={() => setPresentAuto(!presentAuto)}><span className="sm:hidden">{presentAuto ? "❚❚ Auto" : "▶ Auto"}</span><span className="hidden sm:inline">{presentAuto ? "❚❚ Auto-play on" : "▶ Auto-play"}</span></button>
                 <button type="button" aria-label="Exit presentation mode"
                   className="grid h-10 w-10 place-items-center rounded-[3px] border border-[#57492e] font-bold text-[#fff7e8] hover:border-[#f5b95e]"
                   onClick={closePresentation}>✕</button>
               </span>
             </header>
 
-            <main className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <main className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
+              onTouchStart={(e) => { presentTouchRef.current = { x: e.touches[0]?.clientX ?? 0, y: e.touches[0]?.clientY ?? 0 }; }}
+              onTouchEnd={(e) => {
+                const t0 = presentTouchRef.current; presentTouchRef.current = null;
+                const t = e.changedTouches[0]; if (!t0 || !t) return;
+                const dx = t.clientX - t0.x, dy = t.clientY - t0.y;
+                if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+                setPresentAuto(false);
+                setPresentStep((st) => dx < 0
+                  ? Math.min(PRESENT_STEPS - 1, st + 1)
+                  : Math.max(0, st - 1));
+              }}>
               <div key={presentStep} className="ss-slide-in mx-auto flex min-h-full w-full max-w-6xl flex-col justify-center px-4 py-6 sm:px-6">
                 {isIntro || isFinale ? (
                   <div>
@@ -10917,7 +11027,7 @@ export function App() {
                           <span aria-hidden className="h-px w-20 bg-[#f5b95e]/40" />
                           {meta.tag && <span className="text-[#cbbd9d]">{meta.tag}</span>}
                         </p>
-                        <h2 className="font-display mt-5 text-[clamp(52px,9vw,110px)] font-medium leading-[0.98]">{meta.title}</h2>
+                        <h2 className="font-display mt-5 text-[clamp(38px,11vw,110px)] font-medium leading-[0.98]">{meta.title}</h2>
                         <p className="ss-caption-in font-display mt-6 max-w-2xl text-[clamp(19px,2.2vw,26px)] italic leading-snug text-[#f0e3c4]">{meta.caption}</p>
                         <ul className="mt-8 max-w-xl">
                           {meta.points.map((p, i) => (
