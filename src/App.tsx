@@ -6128,6 +6128,20 @@ type MobilePanel = "plan" | "library" | "frame" | "details";
 const FIT_ZOOM = typeof window !== "undefined" && window.innerWidth >= 1700 ? 2.1
   : typeof window !== "undefined" && window.innerWidth >= 1024 ? 1.85 : 1.12;
 
+/* A saved set carries its name twice: the list record and scene.name inside
+   the stored doc. Rename/copy must rewrite BOTH, or reopening (and the next
+   save/autosave) brings the old name back. Returns null if unreadable. */
+function docDataWithName(data: string, name: string): string | null {
+  try {
+    const parsed = JSON.parse(data) as Doc;
+    if (!parsed || typeof parsed !== "object" || !parsed.scene) return null;
+    return JSON.stringify({ ...parsed, scene: { ...parsed.scene, name } });
+  } catch { return null; }
+}
+function errText(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 export function App() {
   const queryClient = useQueryClient();
   const [doc, setDoc] = useState<Doc>(() => templateDoc("Two-Shot Dialogue"));
@@ -6144,6 +6158,10 @@ export function App() {
     return null;
   });
   const [lastAutosave, setLastAutosave] = useState<number | null>(null);
+  /* Honest save state: a failed autosave/draft write must never read as
+     "Autosaved". Cleared only by a later successful write of the same kind. */
+  const [autosaveError, setAutosaveError] = useState<string | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
   const [role, setRole] = useState<"owner" | "reviewer" | "admin">(() => {
     try { const r = localStorage.getItem("cbv-role"); if (r === "reviewer" || r === "admin") return r; } catch { /* default owner */ }
     return "owner";
@@ -6786,14 +6804,31 @@ export function App() {
   /* persistence */
   const scenesQuery = useQuery({ queryKey: ["scenes"], queryFn: () => api.listScenes({}) });
   const saveMut = useMutation({
-    mutationFn: () => api.saveScene({ id: savedId, name: scene.name, data: JSON.stringify(doc) }),
-    onSuccess: (r) => { setSavedId(r.scene.id); rememberRecent(r.scene.id, r.scene.name); flash(`Saved “${r.scene.name}”.`); queryClient.invalidateQueries({ queryKey: ["scenes"] }); },
-    onError: (err) => flash(`Save failed: ${err instanceof Error ? err.message : "unknown error"}`),
+    mutationFn: (_vars: { auto?: boolean }) => api.saveScene({ id: savedId, name: scene.name, data: JSON.stringify(doc) }),
+    onSuccess: (r, vars) => {
+      setSavedId(r.scene.id); rememberRecent(r.scene.id, r.scene.name);
+      setAutosaveError(null); setLastAutosave(Date.now());
+      if (!vars.auto) flash(`Saved “${r.scene.name}”.`);
+      queryClient.invalidateQueries({ queryKey: ["scenes"] });
+    },
+    onError: (err, vars) => {
+      const msg = errText(err, "unknown error");
+      if (vars.auto) {
+        setAutosaveError(msg);
+        flash(`Autosave failed: ${msg} Your latest changes are not saved yet — press Save to retry.`);
+      } else flash(`Save failed: ${msg}`);
+    },
   });
   const deleteSceneMut = useMutation({
     mutationFn: (id: number) => api.deleteScene({ id }),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["scenes"] }); flash("Saved scene deleted."); },
-    onError: () => flash("Could not delete that scene."),
+    onSuccess: (_r, id) => {
+      if (savedId === id) setSavedId(null);
+      queryClient.invalidateQueries({ queryKey: ["scenes"] });
+      queryClient.invalidateQueries({ queryKey: ["reviews"] });
+      queryClient.invalidateQueries({ queryKey: ["shareLinks"] });
+      flash("Saved scene deleted.");
+    },
+    onError: (err) => flash(`Could not delete that scene: ${errText(err, "try again")}`),
   });
   const docRef = useRef(doc); docRef.current = doc;
   const savedIdRef = useRef(savedId); savedIdRef.current = savedId;
@@ -6807,9 +6842,13 @@ export function App() {
       const now = Date.now();
       try {
         localStorage.setItem("cbv-draft", JSON.stringify({ doc: docRef.current, savedAt: now, savedId: savedIdRef.current }));
-      } catch { /* storage full */ }
-      setLastAutosave(now);
-      if (savedIdRef.current != null && canEditRef.current) saveMut.mutate();
+        setDraftError(null);
+        if (savedIdRef.current == null) setLastAutosave(now);
+      } catch {
+        setDraftError("Browser storage is full or blocked, so the recovery copy could not be written.");
+        flash("Autosave warning: browser storage is full or blocked — press Save to keep this set.");
+      }
+      if (savedIdRef.current != null && canEditRef.current) saveMut.mutate({ auto: true });
     }, 30000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -6823,7 +6862,10 @@ export function App() {
         try {
           localStorage.setItem("cbv-draft",
             JSON.stringify({ doc: docRef.current, savedAt: Date.now(), savedId: savedIdRef.current }));
-        } catch { /* storage full */ }
+          setDraftError(null);
+        } catch {
+          setDraftError("Browser storage is full or blocked, so the recovery copy could not be written.");
+        }
       };
       if ("requestIdleCallback" in window) window.requestIdleCallback(write, { timeout: 2000 });
       else write();
@@ -6837,21 +6879,21 @@ export function App() {
     if (server && new Date(server.updated_at).getTime() >= pendingDraft.savedAt) setPendingDraft(null);
   }, [pendingDraft, scenesQuery.data]);
   const reviewsQuery = useQuery({
-    queryKey: ["reviews", scene.name, activeShareToken],
-    queryFn: () => api.listReviews({ sceneName: scene.name, token: activeShareToken ?? undefined }),
+    queryKey: ["reviews", savedId, activeShareToken],
+    queryFn: () => api.listReviews({ sceneId: savedId, sceneName: scene.name, token: activeShareToken ?? undefined }),
     enabled: modal === "review",
   });
   const reviewMut = useMutation({
     mutationFn: (status: "comment" | "approved" | "changes") =>
-      api.addReview({ sceneName: scene.name, author: reviewAuthor || "Client", text: reviewText.trim() || (status === "approved" ? "Approved this layout." : "Changes requested."), status, token: activeShareToken ?? undefined }),
-    onSuccess: () => { setReviewText(""); queryClient.invalidateQueries({ queryKey: ["reviews", scene.name] }); flash("Review saved."); },
-    onError: () => flash("Could not save the review."),
+      api.addReview({ sceneId: savedId, sceneName: scene.name, author: reviewAuthor || "Client", text: reviewText.trim() || (status === "approved" ? "Approved this layout." : "Changes requested."), status, token: activeShareToken ?? undefined }),
+    onSuccess: () => { setReviewText(""); queryClient.invalidateQueries({ queryKey: ["reviews", savedId] }); flash("Review saved."); },
+    onError: (err) => flash(`Could not save the review: ${errText(err, "try again")}`),
   });
   const usersQuery = useQuery({ queryKey: ["users"], queryFn: () => api.listUsers({}), enabled: modal === "admin" });
   const adminCatalogQuery = useQuery({ queryKey: ["catalog"], queryFn: () => api.listCatalog({}) });
   const shareLinksQuery = useQuery({
-    queryKey: ["shareLinks", scene.name],
-    queryFn: () => api.listShareLinks({ sceneName: scene.name }),
+    queryKey: ["shareLinks", savedId],
+    queryFn: () => api.listShareLinks({ sceneId: savedId, sceneName: scene.name }),
     enabled: modal === "review",
   });
   const addUserMut = useMutation({
@@ -6862,27 +6904,31 @@ export function App() {
   const addCatalogMut = useMutation({
     mutationFn: () => api.addCatalogItem({ name: newCatalog.name.trim(), kind: newCatalog.kind as "prop", widthFt: newCatalog.widthFt, depthFt: newCatalog.depthFt }),
     onSuccess: () => { setNewCatalog({ name: "", kind: "prop", widthFt: 2, depthFt: 2 }); queryClient.invalidateQueries({ queryKey: ["catalog"] }); flash("Catalog item added — it now appears in the library."); },
-    onError: () => flash("Could not add that catalog item."),
+    onError: (err) => flash(`Could not add that catalog item: ${errText(err, "try again")}`),
   });
   const createShareMut = useMutation({
-    mutationFn: () => api.createShareLink({ sceneName: scene.name }),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["shareLinks", scene.name] }); flash("Share code created — hard to guess, and you can revoke it any time."); },
-    onError: () => flash("Could not create a share code. Save the set first."),
+    mutationFn: () => api.createShareLink({ sceneId: savedId, sceneName: scene.name }),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["shareLinks", savedId] }); flash("Share code created — hard to guess, and you can revoke it any time."); },
+    onError: (err) => flash(`Could not create a share code: ${errText(err, "save the set first")}`),
   });
   const resolveShareMut = useMutation({
     mutationFn: () => api.resolveShareLink({ token: shareCodeInput.trim() }),
     onSuccess: (r) => {
-      if (!r.ok || !r.sceneName) { flash(r.message); return; }
-      if (r.data) { try { loadDoc(JSON.parse(r.data) as Doc, r.sceneId); } catch { /* keep current */ } }
+      if (!r.ok || !r.sceneName || r.sceneId == null || !r.data) { flash(r.message); return; }
+      let parsed: Doc;
+      try { parsed = JSON.parse(r.data) as Doc; }
+      catch { flash("That share code's set could not be read — nothing was opened."); return; }
+      loadDoc(parsed, r.sceneId);
       setActiveShareToken(shareCodeInput.trim());
       setRole("reviewer"); try { localStorage.setItem("cbv-role", "reviewer"); } catch { /* private mode */ }
       setModal(null);
       flash(`Opened “${r.sceneName}” as Reviewer — view, comment and approve.`);
     },
-    onError: () => flash("That share code could not be checked."),
+    onError: (err) => flash(`That share code could not be checked: ${errText(err, "try again")}`),
   });
   const loadDoc = (d: Doc, id: number | null) => {
     pushHistory(`Open set “${d.scene.name}”`);
+    setActiveShareToken(null);
     setDoc(normalizeDoc(d)); setSavedId(id); setSelectedId(null); setTime(0);
     if (id != null) rememberRecent(id, d.scene.name);
     setVfCamId(d.items.find((i) => i.kind === "camera")?.id ?? null);
@@ -8160,8 +8206,10 @@ export function App() {
         subject: contact.subject.trim(), message: contact.message.trim(), at: new Date().toISOString() });
       localStorage.setItem("cbv-contact-messages", JSON.stringify(list));
       setContactSavedCount(list.length);
-    } catch { /* private mode — success state still confirms the draft */ }
-    setContactSent(true);
+      setContactSent(true);
+    } catch {
+      flash("Your message could not be saved — browser storage is full or blocked. Copy it somewhere safe and try again.");
+    }
   };
   const infoShell = (num: string, kicker: string, title: ReactNode, lede: string, body: ReactNode) => (
     <div key={screen} className="ss-page-in ss-home-bg ss-page-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
@@ -9239,11 +9287,13 @@ export function App() {
                           onClick={() => { if (parsed) loadDoc(parsed, sv.id); }}>Open</button>
                         <button type="button" className={btn} disabled={!canEdit} aria-label={`Duplicate saved set ${sv.name}`}
                           onClick={async () => {
+                            const copyName = `${sv.name} copy`;
+                            const copyData = docDataWithName(sv.data, copyName);
+                            if (!copyData) { flash("That saved set could not be read, so it was not duplicated."); return; }
                             try {
-                              const copyDoc = parsed ? { ...parsed, scene: { ...parsed.scene, name: `${sv.name} copy` } } : null;
-                              await api.saveScene({ id: null, name: `${sv.name} copy`, data: copyDoc ? JSON.stringify(copyDoc) : sv.data });
-                              queryClient.invalidateQueries({ queryKey: ["scenes"] }); flash(`Duplicated as “${sv.name} copy”.`);
-                            } catch { flash("Could not duplicate that set."); }
+                              await api.saveScene({ id: null, name: copyName, data: copyData });
+                              queryClient.invalidateQueries({ queryKey: ["scenes"] }); flash(`Duplicated as “${copyName}”.`);
+                            } catch (err) { flash(`Could not duplicate that set: ${errText(err, "try again")}`); }
                           }}>Duplicate</button>
                         <button type="button" className={btn} disabled={!canEdit} aria-label={`Rename saved set ${sv.name}`}
                           aria-expanded={renameOpenId === sv.id}
@@ -9258,14 +9308,15 @@ export function App() {
                           e.preventDefault();
                           const name = (renameDraft[sv.id] ?? "").trim();
                           if (!name) { flash("Give the set a name first."); return; }
+                          const renamedData = docDataWithName(sv.data, name);
+                          if (!renamedData) { flash("That saved set could not be read, so it was not renamed."); return; }
                           try {
-                            const renamed = parsed ? { ...parsed, scene: { ...parsed.scene, name } } : null;
-                            await api.saveScene({ id: sv.id, name, data: renamed ? JSON.stringify(renamed) : sv.data });
+                            await api.saveScene({ id: sv.id, name, data: renamedData });
                             if (savedId === sv.id) updateScene({ name });
                             rememberRecent(sv.id, name);
                             queryClient.invalidateQueries({ queryKey: ["scenes"] });
                             setRenameOpenId(null); flash(`Renamed to “${name}”.`);
-                          } catch { flash("Could not rename that set."); }
+                          } catch (err) { flash(`Could not rename that set: ${errText(err, "try again")}`); }
                         }}>
                           <input {...FIELDS.saveScene.name} aria-label={`New name for ${sv.name}`} autoFocus
                             className="min-w-0 flex-1" value={renameDraft[sv.id] ?? ""}
@@ -9407,10 +9458,15 @@ export function App() {
             onChange={(e) => updateScene({ name: e.target.value })}
             className="font-display w-full min-w-0 !border-transparent !bg-transparent text-[19px] font-semibold hover:!border-[var(--border)] focus:!bg-[var(--surface)] sm:w-52 2xl:w-64" />
         </span>
-        <span className="hidden items-center gap-2 whitespace-nowrap font-mono text-[11px] text-[var(--dim)] lg:flex"
-          title="Autosaves every 30 seconds (NFR-03) — browser recovery copy, plus the server copy once saved">
-          <span aria-hidden className="h-[7px] w-[7px] bg-emerald-600" />
-          {lastAutosave ? `Autosaved ${new Date(lastAutosave).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Autosave on"}
+        <span className={`hidden items-center gap-2 whitespace-nowrap font-mono text-[11px] lg:flex ${(autosaveError ?? draftError) ? "font-bold text-red-700" : "text-[var(--dim)]"}`}
+          role={(autosaveError ?? draftError) ? "alert" : undefined}
+          title={(autosaveError ?? draftError)
+            ? `Autosave failed: ${autosaveError ?? draftError} Press Save to retry.`
+            : "Autosaves every 30 seconds (NFR-03) — browser recovery copy, plus the server copy once saved"}>
+          <span aria-hidden className={`h-[7px] w-[7px] ${(autosaveError ?? draftError) ? "bg-red-600" : "bg-emerald-600"}`} />
+          {(autosaveError ?? draftError)
+            ? "Autosave failed — press Save"
+            : lastAutosave ? `Autosaved ${new Date(lastAutosave).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Autosave on"}
         </span>
         <nav className="ml-auto flex items-center gap-1.5" aria-label="Main">
           <span className="mr-1 hidden items-center 2xl:flex">
@@ -9430,7 +9486,7 @@ export function App() {
             onClick={() => setModal("file")}><IconMemo name="download" size={15} /><span className="hidden sm:inline">Export</span></button>
           <button type="button" className={btnActive} disabled={saveMut.isPending || !canEdit}
             title="Save this set so you can reopen it later"
-            onClick={() => saveMut.mutate()}>{saveMut.isPending ? "Saving…" : "Save"}</button>
+            onClick={() => saveMut.mutate({})}>{saveMut.isPending ? "Saving…" : "Save"}</button>
           <div className="relative">
             <button type="button" className="grid h-10 w-10 place-items-center rounded-[3px] text-[16px] font-bold leading-none text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"
               aria-haspopup="menu" aria-expanded={moreOpen}
@@ -11490,7 +11546,7 @@ export function App() {
               <div className="space-y-2">
                 {[
                   ["New scene…", () => setModal("templates")],
-                  ["Save scene", () => { if (canEdit) saveMut.mutate(); setModal(null); }],
+                  ["Save scene", () => { if (canEdit) saveMut.mutate({}); setModal(null); }],
                   ["Open saved scene…", () => setModal("saved")],
                   ["Export camera Frame (PNG, clean)", () => { exportFramePNG(); setModal(null); }],
                   ["Export floor plan (SVG)", () => { exportPlanSVG(); setModal(null); }],
@@ -11548,13 +11604,30 @@ export function App() {
                       <button type="button" className={btn} aria-label={`Save rename for ${s.name}`}
                         disabled={!canEdit || !renameDraft[s.id]?.trim()}
                         onClick={async () => {
-                          await api.saveScene({ id: s.id, name: renameDraft[s.id]!.trim(), data: s.data });
-                          queryClient.invalidateQueries({ queryKey: ["scenes"] }); flash("Set renamed.");
+                          const name = renameDraft[s.id]!.trim();
+                          const renamedData = docDataWithName(s.data, name);
+                          if (!renamedData) { flash("That saved set could not be read, so it was not renamed."); return; }
+                          try {
+                            await api.saveScene({ id: s.id, name, data: renamedData });
+                            /* If this set is open, rename it in the editor too —
+                               otherwise the next autosave reverts the rename. */
+                            if (savedId === s.id) updateScene({ name });
+                            rememberRecent(s.id, name);
+                            setRenameDraft((r) => ({ ...r, [s.id]: "" }));
+                            queryClient.invalidateQueries({ queryKey: ["scenes"] });
+                            flash(`Renamed to “${name}”.`);
+                          } catch (err) { flash(`Could not rename that set: ${errText(err, "try again")}`); }
                         }}>Rename</button>
                       <button type="button" className={btn} disabled={!canEdit} aria-label={`Copy saved scene ${s.name}`}
                         onClick={async () => {
-                          await api.saveScene({ id: null, name: `${s.name} copy`, data: s.data });
-                          queryClient.invalidateQueries({ queryKey: ["scenes"] }); flash("Set copied.");
+                          const copyName = `${s.name} copy`;
+                          const copyData = docDataWithName(s.data, copyName);
+                          if (!copyData) { flash("That saved set could not be read, so it was not copied."); return; }
+                          try {
+                            await api.saveScene({ id: null, name: copyName, data: copyData });
+                            queryClient.invalidateQueries({ queryKey: ["scenes"] });
+                            flash(`Copied as “${copyName}”.`);
+                          } catch (err) { flash(`Could not copy that set: ${errText(err, "try again")}`); }
                         }}>Copy</button>
                       <button type="button" className={btn} disabled={!canEdit} aria-label={`Delete saved scene ${s.name}`}
                         onClick={() => deleteSceneMut.mutate(s.id)}>Delete</button>
@@ -11756,8 +11829,17 @@ export function App() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold">Share codes for “{scene.name}”</span>
                     <button type="button" className={btnActive} disabled={!canEdit || createShareMut.isPending}
-                      onClick={() => createShareMut.mutate()}>Create share code</button>
+                      onClick={() => {
+                        if (savedId == null) { flash("Save this set first — share codes point at a saved set."); return; }
+                        createShareMut.mutate();
+                      }}>Create share code</button>
                   </div>
+                  <p className="mt-1.5 text-[12.5px] text-[var(--dim)]">
+                    A code opens this saved set for a reviewer, and keeps working if you rename the set.
+                    In the local/offline version, codes only work in the same browser on the same computer —
+                    for a class demo, open the code on this machine.
+                  </p>
+                  {savedId == null && <p className="mt-1 text-[12.5px] font-semibold text-[var(--accent)]">This set is not saved yet — press Save, then create a code.</p>}
                   {shareLinksQuery.data?.links.length === 0 &&
                     <p className="mt-1 text-[var(--dim)]">No share codes yet. Save the set, then create one for your reviewer.</p>}
                   <div className="mt-2 space-y-1.5">
@@ -11769,9 +11851,11 @@ export function App() {
                           <button type="button" className={btn} aria-label={`Revoke share code ${l.token.slice(0, 8)}`}
                             disabled={!canEdit}
                             onClick={async () => {
-                              await api.revokeShareLink({ id: l.id });
-                              queryClient.invalidateQueries({ queryKey: ["shareLinks", scene.name] });
-                              flash("Share code revoked — it no longer opens this set.");
+                              try {
+                                await api.revokeShareLink({ id: l.id });
+                                queryClient.invalidateQueries({ queryKey: ["shareLinks", savedId] });
+                                flash("Share code revoked — it no longer opens this set.");
+                              } catch (err) { flash(`Could not revoke that code: ${errText(err, "try again")}`); }
                             }}>Revoke</button>
                         )}
                       </div>
@@ -11978,15 +12062,23 @@ export function App() {
                         <span className="min-w-40 flex-1"><strong>{u.name}</strong> <span className="text-[var(--dim)]">{u.email}</span></span>
                         <select aria-label={`Role for ${u.name}`} value={u.role} disabled={role !== "admin"}
                           onChange={async (e) => {
-                            await api.updateUserRole({ id: u.id, role: e.target.value as "owner" | "reviewer" | "admin" });
-                            queryClient.invalidateQueries({ queryKey: ["users"] }); flash(`${u.name} is now ${e.target.value}.`);
+                            const nextRole = e.target.value as "owner" | "reviewer" | "admin";
+                            try {
+                              await api.updateUserRole({ id: u.id, role: nextRole });
+                              queryClient.invalidateQueries({ queryKey: ["users"] }); flash(`${u.name} is now ${nextRole}.`);
+                            } catch (err) {
+                              queryClient.invalidateQueries({ queryKey: ["users"] });
+                              flash(`Could not change ${u.name}'s role: ${errText(err, "try again")}`);
+                            }
                           }}>
                           <option value="owner">Owner</option><option value="reviewer">Reviewer</option><option value="admin">Administrator</option>
                         </select>
                         <button type="button" className={btn} disabled={role !== "admin"} aria-label={`Remove user ${u.name}`}
                           onClick={async () => {
-                            await api.deleteUser({ id: u.id });
-                            queryClient.invalidateQueries({ queryKey: ["users"] }); flash(`Removed ${u.name}.`);
+                            try {
+                              await api.deleteUser({ id: u.id });
+                              queryClient.invalidateQueries({ queryKey: ["users"] }); flash(`Removed ${u.name}.`);
+                            } catch (err) { flash(`Could not remove ${u.name}: ${errText(err, "try again")}`); }
                           }}>Remove</button>
                       </div>
                     ))}
@@ -12018,8 +12110,10 @@ export function App() {
                         <span className="flex-1"><strong>{ci.name}</strong> <span className="text-[var(--dim)]">{ci.kind} · {ci.widthFt}×{ci.depthFt} ft</span></span>
                         <button type="button" className={btn} disabled={role !== "admin"} aria-label={`Remove catalog item ${ci.name}`}
                           onClick={async () => {
-                            await api.deleteCatalogItem({ id: ci.id });
-                            queryClient.invalidateQueries({ queryKey: ["catalog"] }); flash(`Removed ${ci.name} from the catalog.`);
+                            try {
+                              await api.deleteCatalogItem({ id: ci.id });
+                              queryClient.invalidateQueries({ queryKey: ["catalog"] }); flash(`Removed ${ci.name} from the catalog.`);
+                            } catch (err) { flash(`Could not remove ${ci.name}: ${errText(err, "try again")}`); }
                           }}>Remove</button>
                       </div>
                     ))}
