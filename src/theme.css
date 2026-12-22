@@ -59,7 +59,7 @@ html, body {
 /* Paper grain over everything — the printed-page feel. */
 body::after {
   content: ""; position: fixed; inset: 0; z-index: 95; pointer-events: none;
-  mix-blend-mode: multiply; opacity: 0.55;
+  opacity: 0.4; transform: translateZ(0);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
 }
 .font-display { font-family: var(--font-display); letter-spacing: -0.015em; font-optical-sizing: auto; }
@@ -248,38 +248,52 @@ p { text-wrap: pretty; }
   .ss-skeleton { animation: none; }
 }
 
-/* ---- Smoothness pass: motion, scrolling, press feedback ---- */
-html {
-  scroll-behavior: smooth;
-  scroll-padding-top: 76px; /* anchor jumps clear the sticky nav */
-  scrollbar-gutter: stable; /* no sideways jump when a scrollbar appears */
-}
-body { text-rendering: optimizeLegibility; overscroll-behavior-y: none; }
-.ss-page-scroll { scroll-behavior: smooth; }
-button, a, [role="button"], summary, select, input[type="range"] {
+/* ---- Smoothness layer (60fps pass) ---- */
+html { scroll-behavior: smooth; }
+body {
+  overscroll-behavior-y: contain;
   -webkit-tap-highlight-color: transparent;
-  touch-action: manipulation; /* no double-tap zoom delay on controls */
+  text-rendering: optimizeLegibility;
 }
-button {
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease,
-    opacity 140ms ease, transform 90ms ease, box-shadow 140ms ease;
+/* Momentum scrolling + no scroll-chaining surprises in every scroller;
+   stable gutter stops content jumping when a scrollbar appears. */
+.ss-page-scroll, [class*="overflow-y-auto"], [class*="overflow-auto"] {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scroll-behavior: smooth;
 }
-button:not(:disabled):active { transform: translateY(1px) scale(0.99); }
-a { transition: color 140ms ease, opacity 140ms ease; }
-/* Animated surfaces composite on the GPU instead of repainting. */
-.ss-pop, .ss-rise, .ss-fade-up, .ss-panel-l, .ss-panel-r, .ss-slide-in, .ss-caption-in {
-  backface-visibility: hidden;
-  will-change: transform, opacity;
-}
-.card-lift { will-change: transform; }
-.plan-item { touch-action: none; }
-input[type="range"]::-webkit-slider-thumb { transition: transform 100ms ease, background-color 120ms ease; }
+/* Instant tap response (no double-tap-zoom delay) + press feedback */
+button, a, [role="button"], summary, label { touch-action: manipulation; }
+button { transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease, opacity 130ms ease, transform 90ms ease-out, box-shadow 130ms ease; }
+button:active:not(:disabled):not([class*="translate"]) { transform: translateY(1px) scale(0.985); }
+a { transition: color 130ms ease, opacity 130ms ease; }
+input[type="range"]::-webkit-slider-thumb { transition: transform 90ms ease-out, background-color 120ms ease; }
 input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.25); }
-input[type="range"]::-moz-range-thumb { transition: transform 100ms ease, background-color 120ms ease; }
+input[type="range"]::-moz-range-thumb { transition: transform 90ms ease-out, background-color 120ms ease; }
 input[type="range"]:active::-moz-range-thumb { transform: scale(1.25); }
-img, svg { -webkit-user-drag: none; }
+
+/* Page + backdrop entrances (transform/opacity only — compositor work) */
+@keyframes ss-page-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.ss-page-in { animation: ss-page-in 240ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
+@keyframes ss-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+.ss-backdrop { animation: ss-backdrop-in 160ms ease-out both; }
+.ss-pop, .ss-rise, .ss-slide-in, .ss-caption-in { will-change: transform, opacity; }
+.ss-pop { transform-origin: top center; }
+
+/* Plan canvas: own compositor layer, paint contained to the canvas box */
+.ss-plan-svg { transform: translateZ(0); contain: layout paint style; }
+.plan-item { cursor: grab; }
+.plan-item:active { cursor: grabbing; }
+
+/* Keyboard focus stays clearly visible everywhere */
+a:focus-visible, [tabindex]:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent-bright); outline-offset: 2px; border-radius: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
-  html, .ss-page-scroll { scroll-behavior: auto; }
-  button:not(:disabled):active { transform: none; }
-  .card-lift { will-change: auto; }
+  html, .ss-page-scroll, [class*="overflow-y-auto"], [class*="overflow-auto"] { scroll-behavior: auto; }
+  .ss-page-in, .ss-backdrop { animation: none; }
+  button:active:not(:disabled):not([class*="translate"]) { transform: none; }
+  input[type="range"]:active::-webkit-slider-thumb,
+  input[type="range"]:active::-moz-range-thumb { transform: none; }
 }

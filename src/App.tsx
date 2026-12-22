@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPE, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPE, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 
@@ -9,6 +9,9 @@ const FIELDS = { saveScene:{name:{}}, resolveShareLink:{token:{}}, addReview:{au
 const SafeAreaTopScrim = (_: { backgroundColor?: string }) => null;
 
 /* ---------------- types & library ---------------- */
+/** True when the viewer asked the OS for reduced motion — JS animations honour it too. */
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 type Kind = "cast" | "camera" | "light" | "grip" | "set" | "prop" | "wall" | "road" | "mic" | "backdrop";
 interface Item {
   id: string; kind: Kind; label: string; x: number; y: number; rot: number;
@@ -607,7 +610,7 @@ function GearDropdown(props: {
       <button type="button" ref={triggerRef} disabled={props.disabled}
         aria-label={props.ariaLabel} aria-haspopup="listbox" aria-expanded={open}
         title={props.triggerLabel}
-        className={`flex w-full items-center gap-2 rounded-[4px] border bg-[var(--surface)] text-left transition-all disabled:cursor-not-allowed disabled:opacity-50 ${open ? "border-[var(--accent-bright)] ring-[3px] ring-[color-mix(in_srgb,var(--accent-bright)_18%,transparent)]" : "border-[var(--border)] hover:border-[var(--border-strong)]"} ${props.compact ? "px-3 py-2" : "px-3.5 py-2.5"}`}
+        className={`flex w-full items-center gap-2 rounded-[4px] border bg-[var(--surface)] text-left transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-50 ${open ? "border-[var(--accent-bright)] ring-[3px] ring-[color-mix(in_srgb,var(--accent-bright)_18%,transparent)]" : "border-[var(--border)] hover:border-[var(--border-strong)]"} ${props.compact ? "px-3 py-2" : "px-3.5 py-2.5"}`}
         onClick={() => (open ? close() : openPanel())}>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
@@ -822,8 +825,8 @@ function templateDoc(name: string): Doc {
       mkItem(findLib("Window"), -4, -11, 0), mkItem(findLib("Door"), 8, 11, 0),
       mkItem(findLib("Sofa"), 0, -6, 0), mkItem(findLib("Table"), 0, -1.5, 0),
       mkItem(findLib("TV / Monitor"), 0, 8, 0), mkItem(findLib("Plant"), -9, -8, 0),
-      mkItem(findLib("Lead Actor"), -2, -5.4, 180, "Actor A"),
-      mkItem(findLib("Supporting Actor"), 2.4, -5.4, 200, "Actor B"),
+      mkItem(findLib("Lead Actor"), -2, -5.75, 180, "Actor A"),
+      mkItem(findLib("Supporting Actor"), 2.4, -5.75, 200, "Actor B"),
       mkItem(findLib("Cinema Camera"), -6, 5, 145, "Cam A — Wide"),
       { ...mkItem(findLib("Mirrorless Camera"), 6.5, 3.5, 215, "Cam B — Close"), focal: 50 },
       mkItem(findLib("Key LED Panel"), -8, -2, 110, "Key Light"),
@@ -886,21 +889,21 @@ function templateDoc(name: string): Doc {
       mkItem(findLib("Acoustic Panels"), 0, -9, 0),
       mkItem(findLib("Neon Sign Wall"), 0, -8.2, 0),
       mkItem(findLib("Table"), 0, -1, 0, "Podcast Table"),
-      mkItem(findLib("Presenter / Host"), two ? -3.4 : 0, -3.6, 180, "Host"),
-      mkItem(findLib("Podcast Mic (Cardioid)"), two ? -3.4 : 0, -2.2, 180, "Host Mic"),
+      mkItem(findLib("Presenter / Host"), two ? -3.4 : 0, -3.85, 180, "Host"),
+      mkItem(findLib("Podcast Mic (Cardioid)"), two ? -3.4 : 0, -2.7, 180, "Host Mic"),
       { ...mkItem(findLib("Cinema Camera"), 0, 8, 0, "Cam A — Wide"), focal: 24 },
       { ...mkItem(findLib("Mirrorless Camera"), -8, 2, 40, "Cam B — Host Close"), focal: 50 },
-      mkItem(findLib("Chair"), two ? -3.4 : 0, -4.1, 180, "Host Chair"),
+      mkItem(findLib("Chair"), two ? -3.4 : 0, -4.1, 0, "Host Chair"),
       mkItem(findLib("Key LED Panel"), -7, -5, 110, "Key Light"),
       mkItem(findLib("Tube Light"), 7, -6, 250, "Accent Tube"),
       mkItem(findLib("Audio Mixer / Interface"), 5.5, 0.5, 270, "Mixer"),
     ];
     if (two) {
       items.push(
-        mkItem(findLib("Podcast Guest"), 3.4, -3.6, 180, "Guest"),
-        mkItem(findLib("Podcast Mic (Cardioid)"), 3.4, -2.2, 180, "Guest Mic"),
+        mkItem(findLib("Podcast Guest"), 3.4, -3.85, 180, "Guest"),
+        mkItem(findLib("Podcast Mic (Cardioid)"), 3.4, -2.7, 180, "Guest Mic"),
         { ...mkItem(findLib("Mirrorless Camera"), 8, 2, 320, "Cam C — Guest Close"), focal: 50 },
-        mkItem(findLib("Chair"), 3.4, -4.1, 180, "Guest Chair"),
+        mkItem(findLib("Chair"), 3.4, -4.1, 0, "Guest Chair"),
       );
     }
     return { scene: { ...scene, roomL: 26, roomW: 20, roomH: 10, timeOfDay: "Night" }, items, shots: [], keys: {} };
@@ -910,8 +913,8 @@ function templateDoc(name: string): Doc {
     mkItem(findLib("Wall"), 0, -10, 0), mkItem(findLib("Window"), -5, -10, 0),
     mkItem(findLib("Sofa"), 0, -4, 0), mkItem(findLib("Table"), 0, 0.5, 0),
     mkItem(findLib("Plant"), -9, -7, 0), mkItem(findLib("Bookshelf"), 9, -9, 0),
-    mkItem(findLib("Lead Actor"), -2.2, -3.4, 130, "Actor A"),
-    mkItem(findLib("Supporting Actor"), 2.2, -3.4, 230, "Actor B"),
+    mkItem(findLib("Lead Actor"), -2.2, -3.72, 130, "Actor A"),
+    mkItem(findLib("Supporting Actor"), 2.2, -3.72, 230, "Actor B"),
     mkItem(findLib("Cinema Camera"), 0, 9, 0, "Cam A — Master"),
     { ...mkItem(findLib("Mirrorless Camera"), -5.3, -0.1, 63, "Cam B — OTS A"), focal: 50, height: 4.4 },
     { ...mkItem(findLib("Mirrorless Camera"), 5.3, -0.1, 297, "Cam C — OTS B"), focal: 50, height: 4.4 },
@@ -1055,12 +1058,12 @@ function demoDoc(): Doc {
     mkItem(findLib("Bookshelf"), -10.5, -8.6, 0),
     mkItem(findLib("Plant"), 10.8, -8.2, 0),
     mkItem(findLib("Table"), 0, -1.2, 0, "Podcast Table"),
-    mkItem(findLib("Presenter / Host"), -3.4, -3.8, 168, "Host"),
-    mkItem(findLib("Podcast Guest"), 3.4, -3.8, 192, "Guest"),
-    mkItem(findLib("Chair"), -3.4, -4.5, 180, "Host Chair"),
-    mkItem(findLib("Chair"), 3.4, -4.5, 180, "Guest Chair"),
-    mkItem(findLib("Podcast Mic (Cardioid)"), -3.4, -2.4, 180, "Host Mic"),
-    mkItem(findLib("Podcast Mic (Cardioid)"), 3.4, -2.4, 180, "Guest Mic"),
+    mkItem(findLib("Presenter / Host"), -3.4, -4.05, 168, "Host"),
+    mkItem(findLib("Podcast Guest"), 3.4, -4.05, 192, "Guest"),
+    mkItem(findLib("Chair"), -3.4, -4.5, 0, "Host Chair"),
+    mkItem(findLib("Chair"), 3.4, -4.5, 0, "Guest Chair"),
+    mkItem(findLib("Podcast Mic (Cardioid)"), -3.4, -2.9, 180, "Host Mic"),
+    mkItem(findLib("Podcast Mic (Cardioid)"), 3.4, -2.9, 180, "Guest Mic"),
     mkItem(findLib("Audio Mixer / Interface"), 6.2, -0.4, 270, "Mixer"),
     mkItem(findLib("Rug"), 0, -2.2, 0),
     wide, hostCam, guestCam,
@@ -1348,19 +1351,92 @@ function baseZ(it: Item, items: Item[]): number {
   if (it.kind === "prop" && (near("Table", 3) || near("Desk", 3) || near("Counter", 3))) return 2.5;
   return 0;
 }
-const isSeated = (it: Item, items: Item[]): boolean => {
-  if (it.kind !== "cast" || it.label === "Dog" || it.label.includes("Crowd")) return false;
-  const onSeat = items.some((o) => {
-    if (!/Sofa|Armchair|Chair/.test(o.label)) return false;
+/* ---- seating: where the hips actually land ----
+   A seated model is anchored to the furniture, not to wherever the plan
+   dot happens to sit: hips settle onto the seat cushion with the back
+   against the backrest, thighs run forward to knees past the seat edge,
+   shins drop vertically and feet plant flat. The anchor is pulled most
+   of the way to the ideal hip point on the seat (capped, so a model
+   perched on an arm or dragged clear still reads where the user put it),
+   and the arm support is resolved from the set: forearms on a table in
+   reach, hands on armrests in an armchair, relaxed hands on thighs on
+   a sofa. Seat-top heights match the drawn furniture (chair 1.62 ft,
+   sofa/armchair cushion 1.58 ft). */
+interface SeatContext {
+  kind: "chair" | "sofa" | "armchair" | "podcast";
+  seat: Item | null;
+  seatTop: number;                 // ft, top of the cushion
+  anchorX: number; anchorY: number; // plan point under the hips
+  support: "table" | "armrest" | "lap";
+  table: Item | null;
+  relaxed: boolean;                // sofa / armchair recline
+}
+function seatContext(it: Item, items: Item[]): SeatContext | null {
+  if (it.kind !== "cast" || it.label === "Dog" || it.label.includes("Crowd")) return null;
+  let best: { seat: Item; lx: number; ly: number; d: number } | null = null;
+  for (const o of items) {
+    if (!/Sofa|Armchair|Chair/.test(o.label)) continue;
     const dx = it.x - o.x, dy = it.y - o.y, a = -o.rot * D2R;
     const lx = dx * Math.cos(a) - dy * Math.sin(a), ly = dx * Math.sin(a) + dy * Math.cos(a);
-    return Math.abs(lx) <= o.w / 2 + 0.4 && Math.abs(ly) <= o.h / 2 + 0.7;
-  });
-  if (onSeat) return true;
+    if (Math.abs(lx) <= o.w / 2 + 0.4 && Math.abs(ly) <= o.h / 2 + 0.7) {
+      const d = Math.hypot(dx, dy);
+      if (!best || d < best.d) best = { seat: o, lx, ly, d };
+    }
+  }
+  /* A table/desk in front, within forearm reach of the hips. */
+  const fwd = { x: Math.sin(it.rot * D2R), y: -Math.cos(it.rot * D2R) };
+  const tableInReach = (ax: number, ay: number): Item | null => {
+    let found: Item | null = null; let bestEdge = 2.15;
+    for (const o of items) {
+      if (!/Table|Desk/.test(o.label)) continue;
+      const dx = o.x - ax, dy = o.y - ay;
+      const ahead = dx * fwd.x + dy * fwd.y;
+      const lateral = Math.abs(dx * fwd.y - dy * fwd.x);
+      const edge = ahead - o.h / 2; // hip → nearest table edge, ft
+      if (ahead > 0.3 && edge > -0.4 && edge < bestEdge && lateral < o.w / 2 + 0.7) {
+        found = o; bestEdge = edge;
+      }
+    }
+    return found;
+  };
+  if (best) {
+    const { seat, lx } = best;
+    const kind = seat.label.includes("Sofa") ? "sofa"
+      : seat.label.includes("Armchair") ? "armchair" : "chair";
+    /* Ideal hip point in seat-local coords: back near the backrest,
+       lateral spot kept (so two people share a sofa), clear of armrests. */
+    const idealLy = kind === "chair" ? 0.1 : kind === "sofa" ? -0.16 : -0.1;
+    const latRoom = kind === "sofa" ? Math.max(0.4, seat.w / 2 - 1.45) : 0.38;
+    const idealLx = clampN(lx, -latRoom, latRoom);
+    const a = seat.rot * D2R, c = Math.cos(a), s = Math.sin(a);
+    const idealX = seat.x + idealLx * c - idealLy * s;
+    const idealY = seat.y + idealLx * s + idealLy * c;
+    let shiftX = (idealX - it.x) * 0.78, shiftY = (idealY - it.y) * 0.78;
+    const shiftLen = Math.hypot(shiftX, shiftY);
+    if (shiftLen > 0.9) { shiftX *= 0.9 / shiftLen; shiftY *= 0.9 / shiftLen; }
+    const anchorX = it.x + shiftX, anchorY = it.y + shiftY;
+    const table = tableInReach(anchorX, anchorY);
+    return {
+      kind, seat, seatTop: kind === "chair" ? 1.62 : 1.58,
+      anchorX, anchorY,
+      support: table ? "table" : kind === "armchair" ? "armrest" : "lap",
+      table, relaxed: kind !== "chair",
+    };
+  }
   /* Podcast host/guest at the table sit even without a chair on the plan. */
-  return /Host|Guest|Presenter/.test(it.label)
-    && items.some((o) => o.label.includes("Table") && dist(it, o) < 4.2);
-};
+  if (/Host|Guest|Presenter/.test(it.label)) {
+    const table = items.find((o) => o.label.includes("Table") && dist(it, o) < 4.2) ?? null;
+    if (table) return {
+      kind: "podcast", seat: null, seatTop: 1.58,
+      anchorX: it.x, anchorY: it.y, support: "table", table, relaxed: false,
+    };
+  }
+  return null;
+}
+const isSeated = (it: Item, items: Item[]): boolean => seatContext(it, items) !== null;
+/** Crown height (ft) when seated: cushion + sitting height (~51% of stature). */
+const seatedCrownFt = (it: Item, seat: SeatContext): number =>
+  seat.seatTop + effHeight(it) * 0.51;
 const angleName = (camH: number, pitchDeg: number, cam: Item | null): string =>
   cam?.bodyId === "dji-mavic3" || pitchDeg > 48 ? "Top-down / aerial"
     : camH < 3.2 ? "Low angle" : camH > 7 ? "High angle" : "Eye-level";
@@ -1368,10 +1444,15 @@ const angleName = (camH: number, pitchDeg: number, cam: Item | null): string =>
 interface Pt { x: number; y: number }
 interface P3 { r: number; u: number; d: number } // camera space: right, up, depth (ft)
 
-function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: {
+function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, movingIds }: {
   cam: Item | null; items: Item[]; scene: SceneSettings; dof: boolean; guides: boolean;
   exposure?: number; grain?: boolean;
+  /** Cast currently walking during movement playback (walk-cycle pose). */
+  movingIds?: ReadonlySet<string>;
 }) {
+  /* Idle life (breathing, blinking, gaze, gestures) runs on SMIL inside
+     the SVG — no React re-renders — and stops entirely for reduced motion. */
+  const reducedMotion = prefersReducedMotion();
   const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
   const W = 640, H = 360, NEAR = 0.35;
   const tod = scene.timeOfDay;
@@ -1402,11 +1483,11 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
      low cameras look up, high / drone cameras look down. */
   let pitch = 0.03;
   if (cam && focus) {
-    const seated = isSeated(focus.it, items);
-    const subjH = seated ? 4.15 : effHeight(focus.it);
+    const seat = seatContext(focus.it, items);
+    const subjH = seat ? seatedCrownFt(focus.it, seat) : effHeight(focus.it);
     const frameH = 2 * focus.depth * Math.tan(vfovRad(cam) / 2);
     const ratio = subjH / Math.max(0.5, frameH);
-    const aimH = seated ? 3.5 : subjH * (ratio > 2.4 ? 0.84 : ratio > 1.5 ? 0.74 : ratio > 1.05 ? 0.64 : 0.54);
+    const aimH = seat ? subjH * 0.8 : subjH * (ratio > 2.4 ? 0.84 : ratio > 1.5 ? 0.74 : ratio > 1.05 ? 0.64 : 0.54);
     pitch = clampN(Math.atan2(camH - aimH, Math.max(1.5, focus.depth)), -0.55, 1.35);
   } else if (cam) {
     pitch = camH > 10 ? Math.atan2(camH - 3, 18) : camH < 3.2 ? -0.07 : 0.03;
@@ -1612,13 +1693,25 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
      shading), hair styles, neck/shoulders, clothing with folds, arms and
      hands — front, three-quarter, profile and back all follow the plan
      rotation, lit by the same key/fill model as the rest of the frame. */
-  const renderPerson = (it: Item, ox = 0, oy = 0, scaleH = 1): ReactNode => {
-    const seated = isSeated(it, items);
+  const renderPerson = (it: Item, ox = 0, oy = 0, scaleH = 1,
+    layer: "full" | "forearms" = "full"): ReactNode => {
+    /* A walking model stands and strides even if the walk starts at a
+       chair or table — never a seated slide across the floor. */
+    const walking = movingIds?.has(it.id) ?? false;
+    const seat = walking ? null : seatContext(it, items);
+    const seated = seat !== null;
+    const speaking = seated && seat.support === "table"
+      && /Host|Guest|Presenter/.test(it.label);
     const standH = effHeight(it) * scaleH;
-    const figH = seated ? 4.15 * scaleH : standH;
+    /* The sprite is always scaled by standing height, so shoulder width,
+       head size and torso length stay true when seated — only the joint
+       heights change (hips on the cushion, crown at sitting height). */
+    const figH = standH;
     const z0 = baseZ(it, items);
-    const base = P(it.x + ox, it.y + oy, z0);
-    const top = P(it.x + ox, it.y + oy, z0 + figH);
+    const anchorX = (seat ? seat.anchorX : it.x) + ox;
+    const anchorY = (seat ? seat.anchorY : it.y) + oy;
+    const base = P(anchorX, anchorY, z0);
+    const top = P(anchorX, anchorY, z0 + figH);
     const size = Math.max(6, Math.hypot(top.x - base.x, top.y - base.y));
     /* Facing: 0° = looking into the lens, ±90° profile, 180° back to camera. */
     const turn = angleDiff(bearing(it.x, it.y, cam?.x ?? 0, cam?.y ?? 0), it.rot);
@@ -1646,9 +1739,30 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
     /* Editorial proportions: ~7.5-head figure, oval face, visible neck —
        a smaller, well-proportioned head reads elegant, never doll-like. */
     const shW = 0.112 * Math.abs(front) + 0.054 * profile + 0.01;
-    const hipY = seated ? -0.42 : -0.52;
-    const shoY = seated ? -0.818 : -0.822;
-    const headCY = seated ? -0.924 : -0.928;
+    /* Joint heights in sprite units (1 = standing height, 0 = floor).
+       Seated: hip joint just above the cushion, shoulders a torso-length
+       above the hips, crown at cushion + sitting height. */
+    const seatTop = seat ? seat.seatTop * scaleH : 0;
+    const hipFt = seated ? seatTop + 0.27 * scaleH : standH * 0.52;
+    const hipY = -hipFt / standH;
+    const shoY = seated ? -(hipFt + standH * 0.305) / standH : -0.822;
+    const headCY = seated
+      ? -(seatedCrownFt(it, seat) * scaleH - standH * 0.072) / standH : -0.928;
+    /* ---- idle-life motion (SMIL, desynced per person) ---- */
+    const phase = ((hash >> 4) % 100) / 100;
+    const beginFor = (dur: number, salt = 0) =>
+      `-${(((phase + salt * 0.37) % 1) * dur).toFixed(2)}s`;
+    const spline = (n: number) => Array.from({ length: n - 1 }, () => "0.42 0 0.58 1").join(";");
+    /** Smooth looping transform animation in sprite-local units. */
+    const animT = (type: "rotate" | "translate" | "scale", values: string,
+      dur: number, salt = 0): ReactNode => reducedMotion ? null : (
+      <animateTransform attributeName="transform" type={type} values={values}
+        keyTimes={values.split(";").map((_, i, a) => (i / (a.length - 1)).toFixed(3)).join(";")}
+        calcMode="spline" keySplines={spline(values.split(";").length)}
+        dur={`${dur}s`} begin={beginFor(dur, salt)} repeatCount="indefinite" />
+    );
+    const breathDur = 3.6 + (hash % 5) * 0.22;
+    const gestureSide = (hash >> 5) % 2 === 0 ? 1 : -1;
     const child = it.label.includes("Child");
     const headRX = (child ? 0.056 : 0.05) * (0.72 + 0.28 * Math.abs(front));
     const headRY = child ? 0.078 : 0.072;
@@ -1755,51 +1869,96 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
     }
 
     /* ---------- limbs ---------- */
-    const shoe = (x: number, dir: number): ReactNode => (
-      <g>
-        <path d={`M ${x - 0.026} -0.028 Q ${x - 0.03} -0.004 ${x - 0.012} -0.002
-          L ${x + dir * 0.055} -0.002 Q ${x + dir * 0.068} -0.014 ${x + dir * 0.04} -0.026
-          Q ${x + 0.01} -0.038 ${x - 0.026} -0.028 Z`} fill="#2a211a" />
-        <path d={`M ${x - 0.02} -0.03 Q ${x + dir * 0.02} -0.04 ${x + dir * 0.042} -0.027`}
-          fill="none" stroke="rgba(255,240,220,0.35)" strokeWidth="0.006" strokeLinecap="round" />
-        {dress && <path d={`M ${x - 0.022} -0.002 L ${x - 0.026} 0.012 L ${x - 0.012} 0.012 L ${x - 0.008} -0.002 Z`} fill="#2a211a" />}
-      </g>
-    );
+    /* Foot flat on the floor: long profile shoe pointing where the model
+       faces, foreshortened toe-toward-camera shoe from the front. */
+    const shoe = (x: number, dir: number): ReactNode => {
+      if (profile > 0.55) return (
+        <g>
+          <path d={`M ${x - dir * 0.03} -0.042 Q ${x - dir * 0.038} -0.006 ${x - dir * 0.02} -0.002
+            L ${x + dir * 0.1} -0.002 Q ${x + dir * 0.122} -0.01 ${x + dir * 0.098} -0.026
+            Q ${x + dir * 0.04} -0.042 ${x - dir * 0.005} -0.05
+            Q ${x - dir * 0.024} -0.05 ${x - dir * 0.03} -0.042 Z`} fill="#2a211a" />
+          <path d={`M ${x - dir * 0.018} -0.046 Q ${x + dir * 0.045} -0.052 ${x + dir * 0.1} -0.028`}
+            fill="none" stroke="rgba(255,240,220,0.35)" strokeWidth="0.006" strokeLinecap="round" />
+          <path d={`M ${x - dir * 0.032} -0.002 L ${x + dir * 0.112} -0.002`}
+            stroke="rgba(0,0,0,0.55)" strokeWidth="0.007" strokeLinecap="round" />
+        </g>
+      );
+      return (
+        <g>
+          <path d={`M ${x - 0.03} -0.04 Q ${x - 0.042} -0.014 ${x - 0.034} -0.002
+            Q ${x} 0.006 ${x + 0.034} -0.002 Q ${x + 0.042} -0.014 ${x + 0.03} -0.04
+            Q ${x} -0.052 ${x - 0.03} -0.04 Z`} fill="#2a211a" />
+          <path d={`M ${x - 0.026} -0.036 Q ${x} -0.046 ${x + 0.026} -0.036`}
+            fill="none" stroke="rgba(255,240,220,0.35)" strokeWidth="0.006" strokeLinecap="round" />
+          {dress && <path d={`M ${x - 0.02} -0.002 L ${x - 0.024} 0.012 L ${x - 0.01} 0.012 L ${x - 0.006} -0.002 Z`} fill="#2a211a" />}
+        </g>
+      );
+    };
     const leg = (s: number): ReactNode => {
       const legFill = lit(dress ? skin : pants, s === shadowSide ? 0.72 : 0.96);
       const legDark = lit(dress ? skin : pants, s === shadowSide ? 0.55 : 0.78);
       if (seated) {
-        const hipX = s * 0.048, kneeX = profile > 0.6 ? mir * 0.175 : s * 0.108;
-        const kneeY = -0.378, ankX = profile > 0.6 ? mir * 0.152 : s * 0.092;
+        /* Thigh horizontal on the cushion, knee bent ~90° past the seat
+           edge, shin vertical, foot flat under the knee. In profile the
+           far leg staggers slightly behind the near leg. */
+        const near = s === mir;
+        const stagger = profile > 0.55 && !near ? -mir * 0.045 : 0;
+        const hipX = s * 0.048 * (1 - profile) + mir * 0.012 * profile + stagger * 0.4;
+        const kneeX = s * 0.088 * (1 - profile) + mir * 0.262 * profile + stagger;
+        const kneeY = -(seatTop + 0.16 * scaleH) / standH;
+        const ankX = kneeX - mir * 0.038 * profile - s * 0.008 * (1 - profile);
+        const ankY = -0.048;
+        const thighW = 0.046, shinW = 0.031;
         return (
           <g key={s}>
-            <path d={`M ${hipX - 0.042} ${hipY - 0.01} L ${kneeX - 0.04} ${kneeY - 0.028}
-              L ${kneeX + 0.038} ${kneeY + 0.03} L ${hipX + 0.045} ${hipY + 0.045} Z`} fill={legFill} />
-            <path d={`M ${kneeX - 0.038} ${kneeY + 0.01} L ${ankX - 0.03} -0.04
-              L ${ankX + 0.03} -0.04 L ${kneeX + 0.038} ${kneeY + 0.02} Z`} fill={legFill} />
-            <path d={`M ${kneeX + (s === shadowSide ? -0.03 : 0.03)} ${kneeY + 0.02} L ${ankX + (s === shadowSide ? -0.024 : 0.024)} -0.045`}
-              stroke={legDark} strokeWidth="0.01" strokeLinecap="round" opacity="0.7" />
-            {shoe(ankX, profile > 0.6 ? mir : s * 0.6 + 0.4)}
+            {/* thigh: rounded top line from hip to knee cap */}
+            <path d={`M ${hipX - thighW} ${hipY - 0.012}
+              Q ${(hipX + kneeX) / 2} ${hipY - 0.052} ${kneeX - thighW * 0.55} ${kneeY - 0.038}
+              Q ${kneeX + thighW * 0.72} ${kneeY - 0.02} ${kneeX + thighW * 0.62} ${kneeY + 0.026}
+              Q ${(hipX + kneeX) / 2} ${hipY + 0.052} ${hipX + thighW} ${hipY + 0.04}
+              Q ${hipX} ${hipY + 0.062} ${hipX - thighW} ${hipY - 0.012} Z`} fill={legFill} />
+            {/* shin: calf curve tapering to the ankle */}
+            <path d={`M ${kneeX - shinW - 0.006} ${kneeY + 0.012}
+              Q ${kneeX - shinW - 0.012} ${(kneeY + ankY) / 2} ${ankX - shinW * 0.78} ${ankY}
+              L ${ankX + shinW * 0.78} ${ankY}
+              Q ${kneeX + shinW + 0.004} ${(kneeY + ankY) / 2} ${kneeX + shinW + 0.006} ${kneeY + 0.012}
+              Q ${kneeX} ${kneeY + 0.038} ${kneeX - shinW - 0.006} ${kneeY + 0.012} Z`} fill={legFill} />
+            {/* knee cap + crease shading */}
+            <ellipse cx={kneeX + mir * 0.012 * profile} cy={kneeY + 0.004} rx="0.03" ry="0.026"
+              fill={lit(dress ? skin : pants, s === shadowSide ? 0.82 : 1.05)} opacity="0.85" />
+            <path d={`M ${hipX + s * 0.01} ${hipY + 0.03} Q ${(hipX + kneeX) / 2} ${kneeY + 0.045} ${kneeX - s * 0.012} ${kneeY + 0.032}`}
+              fill="none" stroke={legDark} strokeWidth="0.007" strokeLinecap="round" opacity="0.55" />
+            <path d={`M ${kneeX + (s === shadowSide ? -0.024 : 0.024)} ${kneeY + 0.05}
+              L ${ankX + (s === shadowSide ? -0.018 : 0.018)} -0.055`}
+              stroke={legDark} strokeWidth="0.009" strokeLinecap="round" opacity="0.65" />
+            {shoe(ankX, mir)}
           </g>
         );
       }
       const hipX = s * 0.05, ankX = profile > 0.6 ? mir * (s > 0 ? 0.058 : -0.046) : s * 0.068;
       const topY = dress ? hipY + 0.14 : hipY + 0.03;
       const wTop = dress ? 0.03 : 0.046, wBot = dress ? 0.02 : 0.032;
+      const swing = walking
+        ? animT("rotate",
+            `${s * 17} ${hipX} ${hipY};${-s * 15} ${hipX} ${hipY};${s * 17} ${hipX} ${hipY}`,
+            0.74, s > 0 ? 0 : 0.5)
+        : null;
       return (
         <g key={s}>
+          {swing}
           <path d={`M ${hipX - wTop} ${topY} L ${ankX - wBot} -0.04 L ${ankX + wBot} -0.04
             L ${hipX + wTop} ${topY} Q ${hipX} ${topY - 0.03} ${hipX - wTop} ${topY} Z`} fill={legFill} />
           {!dress && <path d={`M ${hipX + s * 0.012} ${topY + 0.04} L ${ankX + s * 0.008} -0.05`}
             stroke={legDark} strokeWidth="0.007" strokeLinecap="round" opacity="0.65" />}
           {dress && <path d={`M ${hipX + s * 0.02} ${topY + 0.05} Q ${ankX + s * 0.016} -0.2 ${ankX + s * 0.014} -0.05`}
             fill="none" stroke={skinShadow} strokeWidth="0.008" strokeLinecap="round" opacity="0.6" />}
-          {shoe(ankX, profile > 0.6 ? mir : s * 0.6 + 0.4)}
+          {shoe(ankX, mir)}
         </g>
       );
     };
-    const hand = (hx: number, hy: number, s: number): ReactNode => (
-      <g transform={`translate(${hx} ${hy}) rotate(${seated ? s * 55 : s * 10})`}>
+    const hand = (hx: number, hy: number, s: number, rot = s * 10, flat = false): ReactNode => (
+      <g transform={`translate(${hx} ${hy}) rotate(${rot})${flat ? " scale(1 0.72)" : ""}`}>
         {/* elongated, tapered hand with separated fingers */}
         <path d="M -0.011 -0.008 Q -0.013 0.012 -0.008 0.026 Q 0 0.034 0.008 0.026
           Q 0.013 0.01 0.011 -0.008 Q 0 -0.015 -0.011 -0.008 Z"
@@ -1814,13 +1973,43 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
           fill="#fff6e8" opacity="0.18" filter={`url(#${gid}-soft)`} />
       </g>
     );
-    const arm = (s: number): ReactNode => {
-      const shX = profile > 0.6 ? mir * 0.012 : s * shW;
-      const elX = profile > 0.6 ? mir * 0.078 : s * (shW + 0.04);
-      const elY = seated ? -0.588 : -0.618;
-      const handX = seated ? (profile > 0.6 ? mir * 0.205 : s * 0.058)
-        : profile > 0.6 ? mir * 0.095 : s * (shW + 0.012);
-      const handY = seated ? -0.472 : -0.448;
+    /* Arm in two parts so forearms resting on a table can be re-drawn
+       over the tabletop (correct occlusion) while the upper arm and
+       torso stay behind it. Joint heights are real feet: tabletop
+       2.5 ft, armrest 2.15 ft, thigh top ~1.95 ft. */
+    const armParts = (s: number): { upper: ReactNode; fore: ReactNode } => {
+      const shX = s * shW * (1 - profile * 0.72) + mir * 0.012 * profile;
+      let elX: number, elY: number, handX: number, handY: number, handRot: number, flat = false;
+      const ftY = (ft: number) => -(ft * scaleH) / standH;
+      if (seated && seat.support === "table") {
+        elX = s * (shW + 0.03) * (1 - profile) + mir * 0.02 * profile;
+        elY = ftY(2.36);
+        handX = s * 0.074 * (1 - profile) + mir * 0.238 * profile;
+        handY = ftY(2.57);
+        handRot = profile > 0.55 ? mir * 76 : s * 16;
+        flat = true;
+      } else if (seated && seat.support === "armrest") {
+        elX = s * (shW + 0.052) * (1 - profile) + mir * 0.03 * profile;
+        elY = ftY(2.2);
+        handX = s * (shW + 0.06) * (1 - profile) + mir * 0.17 * profile;
+        handY = ftY(2.26);
+        handRot = profile > 0.55 ? mir * 70 : s * 24;
+        flat = true;
+      } else if (seated) {
+        /* relaxed: elbows out, hands resting on the thighs */
+        elX = s * (shW + (seat.relaxed ? 0.05 : 0.034)) * (1 - profile) + mir * 0.015 * profile;
+        elY = ftY(seat.relaxed ? 2.12 : 2.2);
+        handX = s * 0.084 * (1 - profile) + mir * 0.205 * profile;
+        handY = ftY(2.0);
+        handRot = profile > 0.55 ? mir * 62 : s * 30;
+        flat = true;
+      } else {
+        elX = s * (shW + 0.04) * (1 - profile) + mir * 0.078 * profile;
+        elY = -0.618;
+        handX = s * (shW + 0.012) * (1 - profile) + mir * 0.095 * profile;
+        handY = -0.448;
+        handRot = s * 10;
+      }
       const sleeveless = outfitStyle === "dress";
       const shortSleeve = outfitStyle === "tee";
       const upperFill = lit(sleeveless ? skin : shirt, s === shadowSide ? 0.7 : 0.96);
@@ -1832,21 +2021,50 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
           Q ${x2} ${y2 + w2 * 0.7} ${x2 - nx * w2} ${y2 - ny * w2}
           L ${x1 - nx * w1} ${y1 - ny * w1} Q ${x1} ${y1 - w1 * 0.6} ${x1 + nx * w1} ${y1 + ny * w1} Z`} fill={fill} />;
       };
-      return (
-        <g key={s}>
+      const upper = (
+        <g key={`u${s}`}>
           {seg(shX, shoY + 0.012, elX, elY, 0.0235, 0.0175, upperFill)}
           {shortSleeve && seg(shX, shoY + 0.012,
             shX + (elX - shX) * 0.45, shoY + 0.012 + (elY - shoY - 0.012) * 0.45,
             0.026, 0.0225, lit(shirt, s === shadowSide ? 0.72 : 0.98))}
-          {seg(elX, elY, handX, handY, 0.0165, 0.0115, foreFill)}
-          {(outfitStyle === "sweater" || outfitStyle === "shirt" || outfitStyle === "blazer") &&
-            seg(elX + (handX - elX) * 0.82, elY + (handY - elY) * 0.82, handX, handY,
-              0.016, 0.0145, lit(shirt, s === shadowSide ? 0.6 : 0.84))}
-          {hand(handX, handY, s)}
           {rim && <path d={`M ${shX + keySide * 0.03} ${shoY + 0.02} L ${elX + keySide * 0.026} ${elY}`}
             fill="none" stroke={rimColor} strokeWidth="0.007" strokeLinecap="round" opacity="0.55" />}
         </g>
       );
+      /* Speaking gesture: the lead hand lifts and turns off the table,
+         the other hand answers smaller; both settle back to rest. */
+      const gesture = speaking
+        ? animT("rotate", s === gestureSide
+            ? `0 ${elX} ${elY};${-s * 11} ${elX} ${elY};${s * 4} ${elX} ${elY};${-s * 8} ${elX} ${elY};0 ${elX} ${elY}`
+            : `0 ${elX} ${elY};${-s * 4} ${elX} ${elY};0 ${elX} ${elY};${-s * 3} ${elX} ${elY};0 ${elX} ${elY}`,
+            s === gestureSide ? 2.7 : 3.6, s > 0 ? 0.13 : 0.57)
+        : null;
+      const fore = (
+        <g key={`f${s}`}>
+          {gesture}
+          {seg(elX, elY, handX, handY, 0.0165, 0.0115, foreFill)}
+          {(outfitStyle === "sweater" || outfitStyle === "shirt" || outfitStyle === "blazer") &&
+            seg(elX + (handX - elX) * 0.82, elY + (handY - elY) * 0.82, handX, handY,
+              0.016, 0.0145, lit(shirt, s === shadowSide ? 0.6 : 0.84))}
+          {hand(handX, handY, s, handRot, flat)}
+        </g>
+      );
+      return { upper, fore };
+    };
+    const arm = (s: number): ReactNode => {
+      const parts = armParts(s);
+      const shX = s * shW * (1 - profile * 0.72) + mir * 0.012 * profile;
+      /* Walk: arms counter-swing against the legs. Idle: a barely-there
+         sway so a standing model never reads as a statue. */
+      const swing = walking
+        ? animT("rotate",
+            `${-s * (5 + 11 * profile)} ${shX} ${shoY};${s * (5 + 11 * profile)} ${shX} ${shoY};${-s * (5 + 11 * profile)} ${shX} ${shoY}`,
+            0.74, s > 0 ? 0 : 0.5)
+        : !seated
+          ? animT("rotate", `${-s * 0.9} ${shX} ${shoY};${s * 0.9} ${shX} ${shoY};${-s * 0.9} ${shX} ${shoY}`,
+              5.4 + (hash % 3) * 0.7, s > 0 ? 0.2 : 0.65)
+          : null;
+      return <g key={s}>{swing}{parts.upper}{parts.fore}</g>;
     };
 
     /* ---------- torso & clothing ---------- */
@@ -1867,6 +2085,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
       Q ${-shW * 0.55} ${shoY - 0.026} ${-shW} ${shoY + 0.012} Z`;
     const folds = detail && (
       <g fill="none" strokeLinecap="round">
+        {animT("translate", "-0.0016 0;0.0016 0;-0.0016 0", 6.4, 0.52)}
         {[-0.55, -0.2, 0.25, 0.6].map((f, i) => (
           <path key={f} d={`M ${f * waistW} ${shoY + 0.14 + (i % 2) * 0.05}
             Q ${f * waistW * 1.15} ${(shoY + hemY) / 2} ${f * hemW * 0.92} ${hemY - 0.03}`}
@@ -1989,6 +2208,8 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
     );
     const longHairBack = longHair && (
       <g>
+        {animT("rotate",
+          `${-0.75} 0 ${headCY};${0.75} 0 ${headCY};${-0.75} 0 ${headCY}`, 5.6, 0.18)}
         {/* glossy sheet of hair behind the shoulders, wavy tapered ends */}
         <path d={`M ${-headRX - 0.018} ${headCY - 0.015}
           C ${-headRX - 0.034} ${shoY + 0.03}, ${-shW * 0.9} ${shoY + 0.13}, ${-shW * 0.8} ${shoY + 0.205}
@@ -2133,6 +2354,9 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
           ))}
           {longHair && [-1, 1].map((s) => (
             <g key={s}>
+              {animT("rotate",
+                `${-s * 0.9} ${s * headRX} ${headCY - headRY * 0.3};${s * 0.9} ${s * headRX} ${headCY - headRY * 0.3};${-s * 0.9} ${s * headRX} ${headCY - headRY * 0.3}`,
+                5.6, s > 0 ? 0.18 : 0.68)}
               {/* wide wavy front strands framing the face, ending at the chest */}
               <path d={`M ${s * (headRX - 0.001)} ${headCY - headRY * 0.36}
                 C ${s * (headRX + 0.024)} ${headCY + 0.015}, ${s * (headRX + 0.006)} ${shoY + 0.045},
@@ -2182,6 +2406,17 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
             fill={`url(#${gid}-lip)`} />
           <path d={`M ${fx - mw} ${my - lift} Q ${fx} ${my + 0.0024} ${fx + mw} ${my - lift}`}
             fill="none" stroke={lit(lipC, 0.55)} strokeWidth="0.0026" strokeLinecap="round" opacity="0.85" />
+          {/* speaking: lips part and close in an uneven rhythm */}
+          {speaking && !reducedMotion && (
+            <ellipse cx={fx} cy={my + 0.0018} rx={mw * 0.52} ry="0.0032" fill="#4a1f1c" opacity="0">
+              <animate attributeName="opacity" values="0;0.85;0.25;0.9;0.1;0.7;0"
+                keyTimes="0;0.16;0.34;0.52;0.7;0.86;1" dur="1.7s"
+                begin={beginFor(1.7, 0.43)} repeatCount="indefinite" />
+              <animate attributeName="ry" values="0.0012;0.0038;0.002;0.0042;0.0014;0.0034;0.0012"
+                keyTimes="0;0.16;0.34;0.52;0.7;0.86;1" dur="1.7s"
+                begin={beginFor(1.7, 0.43)} repeatCount="indefinite" />
+            </ellipse>
+          )}
           {detail && (
             <ellipse cx={fx + keySide * mw * 0.22} cy={my + lower * 0.52}
               rx={mw * 0.34} ry="0.0026" fill="#fff1e6" opacity="0.5"
@@ -2222,13 +2457,39 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
             Q ${ex + ew * 0.4} ${ey + eh * 1.05} ${ex - ew * 0.35} ${ey + eh * 0.95}
             Q ${ex - ew * 0.85} ${ey + eh * 0.7} ${ex - ew} ${ey + eh * 0.12} Z`}
             fill="#f8f1e6" />
-          <circle cx={ex + gaze} cy={ey - eh * 0.18} r={eh * 1.02} fill={iris} />
-          <circle cx={ex + gaze} cy={ey - eh * 0.18} r={eh * 1.02} fill="none"
-            stroke="#160d07" strokeWidth="0.0016" opacity="0.8" />
-          <circle cx={ex + gaze} cy={ey - eh * 0.18} r={eh * 0.52} fill="#0f0906" />
-          <circle cx={ex + gaze + keySide * eh * 0.34} cy={ey - eh * 0.55} r={eh * 0.3} fill="#ffffff" />
-          {fine && <circle cx={ex + gaze - keySide * eh * 0.4} cy={ey + eh * 0.28}
-            r={eh * 0.17} fill="#ffffff" opacity="0.8" />}
+          {/* iris + pupil drift as the gaze wanders and returns */}
+          <g>
+            {animT("translate",
+              "0 0;0.0017 0.0004;0.0017 0.0004;-0.0015 -0.0003;-0.0015 -0.0003;0 0",
+              7.3, s > 0 ? 0.31 : 0.31)}
+            <circle cx={ex + gaze} cy={ey - eh * 0.18} r={eh * 1.02} fill={iris} />
+            <circle cx={ex + gaze} cy={ey - eh * 0.18} r={eh * 1.02} fill="none"
+              stroke="#160d07" strokeWidth="0.0016" opacity="0.8" />
+            <circle cx={ex + gaze} cy={ey - eh * 0.18} r={eh * 0.52} fill="#0f0906" />
+            <circle cx={ex + gaze + keySide * eh * 0.34} cy={ey - eh * 0.55} r={eh * 0.3} fill="#ffffff" />
+            {fine && <circle cx={ex + gaze - keySide * eh * 0.4} cy={ey + eh * 0.28}
+              r={eh * 0.17} fill="#ffffff" opacity="0.8" />}
+          </g>
+          {/* blink: skin lid sweeps down and back, a few times a minute */}
+          {!reducedMotion && (
+            <g transform={`translate(${ex} ${ey - eh * 0.25})`}>
+              <g opacity="0">
+                <animate attributeName="opacity" values="0;0;1;1;0;0"
+                  keyTimes="0;0.9;0.925;0.955;0.985;1"
+                  dur={`${4.3 + (hash % 4) * 0.55}s`} begin={beginFor(4.3 + (hash % 4) * 0.55, 0.71)}
+                  repeatCount="indefinite" />
+                <animateTransform attributeName="transform" type="scale"
+                  values="1 0.12;1 0.12;1 1.05;1 1.05;1 0.12;1 0.12"
+                  keyTimes="0;0.9;0.925;0.955;0.985;1"
+                  dur={`${4.3 + (hash % 4) * 0.55}s`} begin={beginFor(4.3 + (hash % 4) * 0.55, 0.71)}
+                  repeatCount="indefinite" />
+                <path d={`M ${-ew * 1.06} 0 Q 0 ${-eh * 1.9} ${ew * 1.06} 0
+                  Q 0 ${eh * 1.5} ${-ew * 1.06} 0 Z`} fill={lit(skin, 0.94)} />
+                <path d={`M ${-ew * 1.02} ${eh * 0.28} Q 0 ${eh * 1.35} ${ew * 1.02} ${eh * 0.28}`}
+                  fill="none" stroke="#1d110a" strokeWidth="0.0028" strokeLinecap="round" />
+              </g>
+            </g>
+          )}
           {/* upper lash line, thicker toward the outer corner */}
           <path d={`M ${ex - ew * 1.02} ${ey + eh * 0.05}
             Q ${ex - ew * 0.25} ${ey - eh * 1.78} ${ex + ew * 0.62} ${ey - eh * 1.42}
@@ -2409,9 +2670,23 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
                 Q ${mir * headRX * 0.52} ${headCY - 0.006} ${mir * headRX * 0.72} ${headCY + 0.001}
                 Q ${mir * headRX * 0.5} ${headCY + 0.007} ${mir * headRX * 0.3} ${headCY + 0.002} Z`}
                 fill="#f8f1e6" />
-              <circle cx={mir * headRX * 0.58} cy={headCY - 0.0005} r="0.0042" fill={iris} />
-              <circle cx={mir * headRX * 0.585} cy={headCY - 0.0005} r="0.0021" fill="#0f0906" />
-              <circle cx={mir * headRX * 0.6} cy={headCY - 0.0028} r="0.0014" fill="#ffffff" />
+              <g>
+                {animT("translate", "0 0;0.0012 0.0003;0.0012 0.0003;-0.001 -0.0002;0 0", 7.3, 0.31)}
+                <circle cx={mir * headRX * 0.58} cy={headCY - 0.0005} r="0.0042" fill={iris} />
+                <circle cx={mir * headRX * 0.585} cy={headCY - 0.0005} r="0.0021" fill="#0f0906" />
+                <circle cx={mir * headRX * 0.6} cy={headCY - 0.0028} r="0.0014" fill="#ffffff" />
+              </g>
+              {!reducedMotion && (
+                <path d={`M ${mir * headRX * 0.28} ${headCY + 0.001}
+                  Q ${mir * headRX * 0.52} ${headCY - 0.0075} ${mir * headRX * 0.74} ${headCY + 0.0005}
+                  Q ${mir * headRX * 0.5} ${headCY + 0.0065} ${mir * headRX * 0.28} ${headCY + 0.001} Z`}
+                  fill={lit(skin, 0.94)} opacity="0">
+                  <animate attributeName="opacity" values="0;0;1;1;0;0"
+                    keyTimes="0;0.9;0.925;0.955;0.985;1"
+                    dur={`${4.3 + (hash % 4) * 0.55}s`} begin={beginFor(4.3 + (hash % 4) * 0.55, 0.71)}
+                    repeatCount="indefinite" />
+                </path>
+              )}
               <path d={`M ${mir * headRX * 0.27} ${headCY + 0.001}
                 Q ${mir * headRX * 0.52} ${headCY - 0.0085} ${mir * headRX * 0.76} ${headCY - 0.0005}
                 l ${mir * 0.004} -0.0028`}
@@ -2502,6 +2777,14 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
     );
     const head = (
       <g>
+        {/* head life: slow turns and nods; brisker while speaking */}
+        {speaking
+          ? animT("rotate",
+              `${-1.5} 0 ${shoY + 0.02};${1.3} 0 ${shoY + 0.02};${-0.5} 0 ${shoY + 0.02};${1.1} 0 ${shoY + 0.02};${-1.5} 0 ${shoY + 0.02}`,
+              3.1, 0.26)
+          : animT("rotate",
+              `${-1.15} 0 ${shoY + 0.02};${0.85} 0 ${shoY + 0.02};${0.15} 0 ${shoY + 0.02};${-1.15} 0 ${shoY + 0.02}`,
+              7.6 + (hash % 3) * 0.9, 0.26)}
         {neck}
         {back ? headBack() : profile > 0.62 ? faceProfile() : faceFront()}
         {rim && <path d={`M ${keySide * headRX * 0.94} ${headCY - headRY * 0.55}
@@ -2510,15 +2793,58 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
           fill="none" stroke={rimColor} strokeWidth="0.007" strokeLinecap="round" opacity="0.6" />}
       </g>
     );
+    /* Posture lean: reclined into a sofa/armchair, leaning in toward a
+       podcast table, upright otherwise. Visible in profile/three-quarter;
+       from the front the breathing and sway carry the life. */
+    const leanDeg = seated
+      ? (seat.relaxed ? -4.2 : seat.support === "table" ? 3.1 : 1.4) * profile * mir
+      : walking ? 2.6 * profile * mir : 0;
+    const upperBody = (
+      <g>
+        {/* breathing: chest and shoulders rise and settle */}
+        {animT("translate", "0 0;0 -0.0038;0 0", breathDur, 0.05)}
+        <g>
+          {/* weight shift: standing sway, seated micro-shift */}
+          {walking
+            ? animT("translate", "0 0;0 -0.011;0 0;0 -0.011;0 0", 0.74, 0)
+            : animT("rotate",
+                `${seated ? -0.28 : -0.55} 0 ${hipY};${seated ? 0.28 : 0.55} 0 ${hipY};${seated ? -0.28 : -0.55} 0 ${hipY}`,
+                seated ? 9.2 : 7.4, 0.83)}
+          <g transform={leanDeg ? `rotate(${leanDeg} 0 ${hipY})` : undefined}>
+            {longHairBack}
+            {arm(shadowSide)}
+            {torso}
+            {arm(-shadowSide)}
+            {head}
+          </g>
+        </g>
+      </g>
+    );
+    if (layer === "forearms") {
+      /* Forearms + hands only, re-drawn over the tabletop. Same lean and
+         breathing phase as the full figure, so the two passes align. */
+      return (
+        <g transform={`translate(${base.x} ${base.y}) rotate(${axisDeg}) scale(${size})`}>
+          <g>
+            {animT("translate", "0 0;0 -0.0038;0 0", breathDur, 0.05)}
+            <g>
+              {animT("rotate",
+                `${seated ? -0.28 : -0.55} 0 ${hipY};${seated ? 0.28 : 0.55} 0 ${hipY};${seated ? -0.28 : -0.55} 0 ${hipY}`,
+                seated ? 9.2 : 7.4, 0.83)}
+              <g transform={leanDeg ? `rotate(${leanDeg} 0 ${hipY})` : undefined}>
+                {armParts(-1).fore}
+                {armParts(1).fore}
+              </g>
+            </g>
+          </g>
+        </g>
+      );
+    }
     return (
       <g transform={`translate(${base.x} ${base.y}) rotate(${axisDeg}) scale(${size})`}>
         {personDefs}
         {leg(-1)}{leg(1)}
-        {longHairBack}
-        {arm(shadowSide)}
-        {torso}
-        {arm(-shadowSide)}
-        {head}
+        {upperBody}
       </g>
     );
   };
@@ -2907,7 +3233,9 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
       return (
         <g>
           {legs(it.w - 0.5, it.h - 0.5, 0.42, "#3a2c1c")}
-          {B({ color: shade(fabric, 0.88), z0: 0.35, z1: 1.3 })}
+          {/* base front recessed to the cushion edge, so shins and feet
+              clear it instead of clipping through a full-depth block */}
+          {sub(0, -0.18, it.w, it.h - 0.36, 0.35, 1.3, shade(fabric, 0.88))}
           {sub(0, -it.h / 2 + 0.42, it.w, 0.85, 0.35, hgt, fabric)}
           {[-1, 1].map((s) => (
             <g key={s}>{sub(s * (it.w / 2 - 0.42), 0, 0.85, it.h, 0.35, 2.15, shade(fabric, 0.94))}</g>
@@ -3447,9 +3775,20 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
           const haze = clampN((depth - 20) / 110, 0, 0.34);
           const c = P(it.x, it.y, baseZ(it, items) + effHeight(it) / 2);
           const rPx = pxPerFt(Math.max(1, depth));
+          /* Forearms resting on this table re-draw over its top, so hands
+             sit on the surface instead of clipping behind the edge. */
+          const tableArms = /Table|Desk/.test(it.label)
+            ? items.filter((o) => {
+                const sc = seatContext(o, items);
+                return sc?.support === "table" && sc.table?.id === it.id;
+              })
+            : [];
           return (
             <g key={it.id} style={blur > 0.35 ? { filter: `blur(${blur.toFixed(1)}px)` } : undefined}>
               {renderItem(it)}
+              {tableArms.map((o) => (
+                <g key={`arms-${o.id}`}>{renderPerson(o, 0, 0, 1, "forearms")}</g>
+              ))}
               {haze > 0.03 && (
                 <ellipse cx={c.x} cy={c.y} rx={rPx * Math.max(it.w, 2) * 0.75}
                   ry={rPx * Math.max(effHeight(it), 2) * 0.62}
@@ -3464,9 +3803,10 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true }: 
       subjectInfo = `${shotSize(cam, focus.it)} · ${focus.it.label}`;
     }
   }
+  const focusSeat = focus ? seatContext(focus.it, items) : null;
   const afPoint = cam && focus
     ? P(focus.it.x, focus.it.y, baseZ(focus.it, items)
-      + (isSeated(focus.it, items) ? 3.72 : effHeight(focus.it) * 0.9))
+      + (focusSeat ? seatedCrownFt(focus.it, focusSeat) * 0.92 : effHeight(focus.it) * 0.9))
     : { x: W / 2, y: H / 2 };
   const afX = clampN(afPoint.x, 60, W - 60), afY = clampN(afPoint.y, 56, H - 64);
   const grainOpacity = !grain || !cam ? 0
@@ -4073,7 +4413,7 @@ function MiniPlan({ doc: d }: { doc: Doc }) {
         <circle key={l.id} cx={l.x} cy={l.y} r={3.4 + l.power / 70}
           fill={l.tempK > 6200 ? "url(#glow-cool)" : "url(#glow-warm)"} opacity={0.3 + l.intensity / 260} />
       ))}
-      {sorted.map((it) => <ItemShape key={it.id} it={it} selected={false} showCones={it.kind === "camera"} />)}
+      {sorted.map((it) => <ItemShapeMemo key={it.id} it={it} selected={false} showCones={it.kind === "camera"} />)}
     </svg>
   );
 }
@@ -4086,7 +4426,7 @@ function CatalogThumb({ entry }: { entry: LibEntry }) {
     <svg viewBox={`${-w / 2} ${-h / 2} ${w} ${h}`} preserveAspectRatio="xMidYMid meet"
       className="h-full w-full" aria-hidden="true">
       <PlanDefs />
-      <ItemShape it={it} selected={false} showCones={false} />
+      <ItemShapeMemo it={it} selected={false} showCones={false} />
     </svg>
   );
 }
@@ -4105,6 +4445,7 @@ const fmtTC = (raw: number) => {
 function useCountUp(value: number, dur = 950): number {
   const [v, setV] = useState(0);
   useEffect(() => {
+    if (prefersReducedMotion()) { setV(value); return; }
     let raf = 0; let t0: number | null = null;
     const step = (now: number) => {
       if (t0 === null) t0 = now;
@@ -4157,8 +4498,8 @@ function RecBar({ playing, time, length, onToggle, moveLabel }: {
       <span className="hidden font-mono text-[11.5px] text-[#cbbd9d] sm:inline">/ {fmtTC(length)}</span>
       {moveLabel && <span className="hidden rounded-[3px] bg-[#2a2216] px-2.5 py-1 text-[11px] font-bold text-[#eec27a] md:inline">{moveLabel}</span>}
       <span aria-hidden className="relative mx-1 hidden h-[3px] min-w-16 flex-1 overflow-hidden bg-[#332a1b] sm:block">
-        <span className="absolute inset-y-0 left-0 bg-[#c2610c] transition-[width] duration-100"
-          style={{ width: `${length ? Math.min(100, (time / length) * 100) : 0}%` }} />
+        <span className="absolute inset-0 origin-left bg-[#c2610c] will-change-transform"
+          style={{ transform: `scaleX(${length ? Math.min(1, time / length) : 0})` }} />
       </span>
       <button type="button" onClick={onToggle}
         aria-label={playing ? "Pause camera movement playback" : "Play camera movement playback"}
@@ -4172,15 +4513,28 @@ function RecBar({ playing, time, length, onToggle, moveLabel }: {
 /** Pseudo-3D orbit preview: the 2D plan extruded into shaded boxes.
     Drag to orbit, scroll to zoom — walls, furniture, people, cameras
     and lights all stand up in space. (Future Scope demo.) */
-function Orbit3D({ items, scene, autoSpin = false, tall = false }: {
+function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
   items: Item[]; scene: SceneSettings; autoSpin?: boolean; tall?: boolean;
+  movingIds?: ReadonlySet<string>;
 }) {
   const [yaw, setYaw] = useState(-34);
   const [elev, setElev] = useState(54);
   const [zoom, setZoom] = useState(1);
-  const [spin, setSpin] = useState(autoSpin);
+  const [spin, setSpin] = useState(autoSpin && !prefersReducedMotion());
   const dragRef = useRef<{ x: number; y: number } | null>(null);
-  useEffect(() => { setSpin(autoSpin); }, [autoSpin]);
+  const orbitRafRef = useRef(0);
+  const orbitDeltaRef = useRef({ dx: 0, dy: 0 });
+  useEffect(() => { setSpin(autoSpin && !prefersReducedMotion()); }, [autoSpin]);
+  useEffect(() => () => cancelAnimationFrame(orbitRafRef.current), []);
+  const [walkT, setWalkT] = useState(0);
+  const anyWalking = (movingIds?.size ?? 0) > 0 && !prefersReducedMotion();
+  useEffect(() => {
+    if (!anyWalking) return;
+    let raf = 0; const t0 = performance.now();
+    const tick = (now: number) => { setWalkT((now - t0) / 1000); raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [anyWalking]);
   useEffect(() => {
     if (!spin) return;
     let raf = 0; let last: number | null = null;
@@ -4248,19 +4602,76 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false }: {
     }
     if (it.kind === "cast" && it.label !== "Dog" && !it.label.includes("Crowd")) {
       const look = personLook(it);
-      const seated = isSeated(it, items);
-      const bodyH = seated ? 3.1 : hgt - 1.05;
-      const headC = proj(it.x, it.y, z0 + bodyH + 0.52);
-      const footL = proj(it.x - 0.34, it.y, z0), footR = proj(it.x + 0.34, it.y, z0);
-      const hip = proj(it.x, it.y, z0 + (seated ? 1.55 : 2.9));
+      const walking = anyWalking && (movingIds?.has(it.id) ?? false);
+      const seat = walking ? null : seatContext(it, items);
+      const seated = seat !== null;
+      const ax = seat ? seat.anchorX : it.x, ay = seat ? seat.anchorY : it.y;
+      const f = fwdOf(it), lat = { x: -f.y, y: f.x };
+      const standH = effHeight(it);
+      const hipZ = seated ? seat.seatTop + 0.27 : standH * 0.52;
+      const shoZ = seated ? hipZ + standH * 0.305 : standH * 0.822;
+      const crownZ = seated ? seatedCrownFt(it, seat) : standH;
+      const bob = walking ? Math.abs(Math.sin(walkT * Math.PI / 0.37)) * 0.07 : 0;
+      const leanF = seated ? (seat.relaxed ? -0.22 : seat.support === "table" ? 0.16 : 0.06)
+        : walking ? 0.12 : 0;
+      const joint = (latOff: number, fwdOff: number, z: number) =>
+        proj(ax + lat.x * latOff + f.x * fwdOff, ay + lat.y * latOff + f.y * fwdOff, z0 + z);
+      const limb = (a: { sx: number; sy: number }, b: { sx: number; sy: number },
+        color: string, wFt: number, key: string) => (
+        <line key={key} x1={a.sx} y1={a.sy} x2={b.sx} y2={b.sy} stroke={color}
+          strokeWidth={Math.max(3.5, scale * wFt)} strokeLinecap="round" />
+      );
+      const pantsC = shade(look.outfit, 0.55);
+      const legsArms: ReactNode[] = [];
+      for (const sd of [-1, 1]) {
+        const hip = joint(sd * 0.27, 0, hipZ);
+        if (seated) {
+          /* thigh forward over the seat edge, shin down, foot flat */
+          const knee = joint(sd * 0.5, 1.32, seat.seatTop + 0.16);
+          const ankle = joint(sd * 0.47, 1.16, 0.14);
+          const toe = joint(sd * 0.47, 1.72, 0.07);
+          legsArms.push(limb(hip, knee, pantsC, 0.42, `th${sd}`));
+          legsArms.push(limb(knee, ankle, pantsC, 0.3, `sh${sd}`));
+          legsArms.push(limb(ankle, toe, "#2a211a", 0.2, `ft${sd}`));
+        } else {
+          const phase = walking ? Math.sin(walkT * Math.PI / 0.37 + (sd > 0 ? 0 : Math.PI)) : 0;
+          const lift = walking ? Math.max(0, Math.cos(walkT * Math.PI / 0.37 + (sd > 0 ? 0 : Math.PI))) * 0.34 : 0;
+          const ankle = joint(sd * 0.36, phase * 0.85, 0.14 + lift);
+          const toe = joint(sd * 0.36, phase * 0.85 + 0.52, 0.07 + lift * 0.7);
+          legsArms.push(limb(hip, ankle, pantsC, 0.36, `lg${sd}`));
+          legsArms.push(limb(ankle, toe, "#2a211a", 0.2, `ft${sd}`));
+        }
+        const shoulder = joint(sd * 0.62, leanF, shoZ + bob);
+        let elbow: { sx: number; sy: number }, handP: { sx: number; sy: number };
+        if (seated && seat.support === "table") {
+          elbow = joint(sd * 0.72, 0.08, 2.36);
+          handP = joint(sd * 0.42, 1.28, 2.58);
+        } else if (seated && seat.support === "armrest") {
+          elbow = joint(sd * 0.86, 0.05, 2.2);
+          handP = joint(sd * 0.88, 0.85, 2.27);
+        } else if (seated) {
+          elbow = joint(sd * 0.82, -0.02, seat.relaxed ? 2.12 : 2.2);
+          handP = joint(sd * 0.48, 1.0, 2.02);
+        } else {
+          const phase = walking ? Math.sin(walkT * Math.PI / 0.37 + (sd > 0 ? Math.PI : 0)) : 0;
+          elbow = joint(sd * 0.78, phase * 0.34, shoZ - 1.05 + bob);
+          handP = joint(sd * 0.7, phase * 0.62, shoZ - 1.95 + bob);
+        }
+        legsArms.push(limb(shoulder, elbow, look.outfit, 0.3, `ua${sd}`));
+        legsArms.push(limb(elbow, handP, shade(look.outfit, 0.92), 0.24, `fa${sd}`));
+        legsArms.push(<circle key={`hd${sd}`} cx={handP.sx} cy={handP.sy}
+          r={Math.max(3, scale * 0.17)} fill={look.skin} />);
+      }
+      const torsoIt = { ...it, x: ax + f.x * leanF * 0.55, y: ay + f.y * leanF * 0.55, w: 1.18, h: 0.66 };
+      const headC = joint(0, leanF, crownZ - 0.42 + bob);
+      const hairC = joint(0, leanF - 0.16, crownZ - 0.3 + bob);
       return (
         <g key={it.id}>
-          {!seated && <path d={`M${footL.sx},${footL.sy} L${hip.sx},${hip.sy} L${footR.sx},${footR.sy}`}
-            stroke={shade(look.outfit, 0.62)} strokeWidth={Math.max(4, scale * 0.34)} strokeLinecap="round" fill="none" />}
-          {box({ ...it, w: 1.05, h: 0.62 }, z0 + (seated ? 1.35 : 2.75), z0 + bodyH + 0.18, look.outfit)}
-          <circle cx={headC.sx} cy={headC.sy - scale * 0.07} r={Math.max(7, scale * 0.47)} fill={look.hair} />
-          <circle cx={headC.sx} cy={headC.sy + scale * 0.05} r={Math.max(6, scale * 0.42)} fill={look.skin} />
-          {label(it, z0 + hgt + 0.55)}
+          {legsArms}
+          {box(torsoIt, z0 + hipZ - 0.12 + bob, z0 + shoZ + 0.16 + bob, look.outfit)}
+          <circle cx={hairC.sx} cy={hairC.sy} r={Math.max(7, scale * 0.47)} fill={look.hair} />
+          <circle cx={headC.sx} cy={headC.sy} r={Math.max(6, scale * 0.42)} fill={look.skin} />
+          {label(it, z0 + crownZ + 0.55)}
         </g>
       );
     }
@@ -4303,6 +4714,47 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false }: {
         </g>
       );
     }
+    /* Seating + tables as real shapes, so a seated model sits ON the
+       furniture in 3D instead of inside a solid block. */
+    const subBox = (lx: number, ly: number, w: number, d: number,
+      za: number, zb: number, color: string, key: string) => {
+      const a = it.rot * D2R, c = Math.cos(a), sn = Math.sin(a);
+      return <g key={key}>{box({ ...it, x: it.x + lx * c - ly * sn, y: it.y + lx * sn + ly * c, w, h: d }, za, zb, color)}</g>;
+    };
+    if (it.label.includes("Sofa") || it.label.includes("Armchair")) {
+      const fabric = it.label.includes("Armchair") ? "#7d8471" : "#8a765c";
+      return (
+        <g key={it.id}>
+          {subBox(0, -0.18, it.w, it.h - 0.36, 0.35, 1.3, shade(fabric, 0.88), "base")}
+          {subBox(0, -it.h / 2 + 0.42, it.w, 0.85, 0.35, hgt, fabric, "back")}
+          {subBox(-(it.w / 2 - 0.42), 0, 0.85, it.h, 0.35, 2.15, shade(fabric, 0.94), "armL")}
+          {subBox(it.w / 2 - 0.42, 0, 0.85, it.h, 0.35, 2.15, shade(fabric, 0.94), "armR")}
+          {subBox(0, 0.32, it.w - 2.0, it.h - 1.35, 1.3, 1.58, shade(fabric, 1.1), "cushion")}
+        </g>
+      );
+    }
+    if (it.label.includes("Chair")) {
+      return (
+        <g key={it.id}>
+          {subBox(0, 0.12, it.w - 0.15, it.h - 0.35, 1.42, 1.62, "#9a7d5c", "seat")}
+          {subBox(0, -it.h / 2 + 0.24, it.w - 0.25, 0.3, 1.62, hgt, "#8a6d4e", "back")}
+          {([[-1, -1], [1, -1], [-1, 1], [1, 1]] as const).map(([sx, sy], i) =>
+            subBox(sx * (it.w / 2 - 0.2), sy * (it.h / 2 - 0.2), 0.16, 0.16, 0, 1.42, "#4a3a28", `leg${i}`))}
+        </g>
+      );
+    }
+    if (it.label.includes("Table") || it.label.includes("Desk")) {
+      const wood = it.label.includes("Desk") ? "#7c5a36" : "#8a6a44";
+      return (
+        <g key={it.id}>
+          {([[-1, -1], [1, -1], [-1, 1], [1, 1]] as const).map(([sx, sy], i) =>
+            subBox(sx * (it.w / 2 - 0.2), sy * (it.h / 2 - 0.2), 0.18, 0.18, 0, 2.32, "#4a3a28", `leg${i}`))}
+          {it.label.includes("Podcast") &&
+            subBox(0, it.h / 2 - 0.25, it.w - 0.6, 0.3, 0.5, 2.32, shade(wood, 0.8), "modesty")}
+          {subBox(0, 0, it.w, it.h, 2.32, 2.5, wood, "top")}
+        </g>
+      );
+    }
     const color = it.kind === "wall" ? "#7a6f5e" : it.kind === "backdrop" ? (it.color || "#4a6b8a")
       : it.kind === "grip" ? "#8a8071" : (it.color && it.color !== KIND_COLOR[it.kind] ? it.color : "#a08b6d");
     return (
@@ -4331,12 +4783,21 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false }: {
         onPointerDown={(e) => { dragRef.current = { x: e.clientX, y: e.clientY }; setSpin(false); (e.currentTarget as Element).setPointerCapture?.(e.pointerId); }}
         onPointerMove={(e) => {
           const d = dragRef.current; if (!d) return;
-          setYaw((y) => y + (e.clientX - d.x) * 0.45);
-          setElev((v) => clampN(v + (e.clientY - d.y) * 0.32, 10, 86));
+          orbitDeltaRef.current.dx += e.clientX - d.x;
+          orbitDeltaRef.current.dy += e.clientY - d.y;
           dragRef.current = { x: e.clientX, y: e.clientY };
+          if (orbitRafRef.current) return;
+          orbitRafRef.current = requestAnimationFrame(() => {
+            orbitRafRef.current = 0;
+            const { dx, dy } = orbitDeltaRef.current;
+            orbitDeltaRef.current = { dx: 0, dy: 0 };
+            if (dx) setYaw((y) => y + dx * 0.45);
+            if (dy) setElev((v) => clampN(v + dy * 0.32, 10, 86));
+          });
         }}
         onPointerUp={() => { dragRef.current = null; }}
-        onWheel={(e) => setZoom((z) => clampN(z * Math.exp(-(e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY) * 0.0016), 0.55, 2.4))}>
+        onPointerCancel={() => { dragRef.current = null; }}
+        onWheel={(e) => setZoom((z) => clampN(z * (e.deltaY < 0 ? 1.09 : 0.92), 0.55, 2.4))}>
         <defs>
           <linearGradient id="orbit-bg" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#2c2110" /><stop offset="100%" stopColor="#171208" />
@@ -4363,7 +4824,7 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false }: {
         {sorted.map(renderItem)}
       </svg>
       <div className="absolute left-3 top-3 flex items-center gap-2 rounded-[3px] bg-black/45 py-1.5 pl-3 pr-3.5 text-[11.5px] font-bold text-[#eec27a] ring-1 ring-[#453a26]">
-        <Icon name="orbit" size={15} /> 3D ORBIT · Future Scope demo
+        <IconMemo name="orbit" size={15} /> 3D ORBIT · Future Scope demo
       </div>
       <div className="absolute bottom-3 left-3 flex flex-wrap gap-1.5">
         <button type="button" className={ctrl} aria-label="Reset 3D view"
@@ -4383,26 +4844,41 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false }: {
 }
 
 /** Before/after lighting comparison — same camera, lights off vs designed. */
-function BeforeAfter({ cam, items, scene, exposure }: {
+function BeforeAfter({ cam, items, scene, exposure, movingIds }: {
   cam: Item | null; items: Item[]; scene: SceneSettings; exposure?: number;
+  movingIds?: ReadonlySet<string>;
 }) {
   const [pos, setPos] = useState(50);
   const beforeItems = useMemo(
     () => items.map((i) => (i.kind === "light" ? { ...i, intensity: 0, power: 0 } : i)), [items]);
   const beforeScene = useMemo(
     () => ({ ...scene, houseLights: false, timeOfDay: scene.timeOfDay === "Day" ? "Dusk" : scene.timeOfDay }), [scene]);
+  const baRectRef = useRef<DOMRect | null>(null);
+  const baRafRef = useRef(0);
+  const baXRef = useRef(0);
+  const applyPos = () => {
+    baRafRef.current = 0;
+    const r = baRectRef.current; if (!r) return;
+    setPos((prev) => {
+      const next = Math.round(clampN(((baXRef.current - r.left) / r.width) * 100, 2, 98) * 2) / 2;
+      return next === prev ? prev : next;
+    });
+  };
   const setFromPointer = (e: RPE<HTMLDivElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    setPos(clampN(((e.clientX - r.left) / r.width) * 100, 2, 98));
+    if (!baRectRef.current) baRectRef.current = e.currentTarget.getBoundingClientRect();
+    baXRef.current = e.clientX;
+    if (!baRafRef.current) baRafRef.current = requestAnimationFrame(applyPos);
   };
   return (
     <div>
       <div className="relative touch-none select-none overflow-hidden rounded-[4px] bg-black shadow-[7px_7px_0_rgba(29,25,18,0.18)] ring-1 ring-black/40"
-        onPointerDown={(e) => { setFromPointer(e); (e.currentTarget as Element).setPointerCapture?.(e.pointerId); }}
-        onPointerMove={(e) => { if (e.buttons) setFromPointer(e); }}>
-        <Viewfinder cam={cam} items={items} scene={scene} dof guides={false} grain={false} exposure={exposure} />
+        onPointerDown={(e) => { baRectRef.current = e.currentTarget.getBoundingClientRect(); setFromPointer(e); (e.currentTarget as Element).setPointerCapture?.(e.pointerId); }}
+        onPointerMove={(e) => { if (e.buttons) setFromPointer(e); }}
+        onPointerUp={() => { baRectRef.current = null; }}
+        onPointerCancel={() => { baRectRef.current = null; }}>
+        <ViewfinderMemo cam={cam} items={items} scene={scene} dof guides={false} grain={false} exposure={exposure} movingIds={movingIds} />
         <div className="absolute inset-0" style={{ clipPath: `inset(0 ${100 - pos}% 0 0)` }}>
-          <Viewfinder cam={cam} items={beforeItems} scene={beforeScene} dof guides={false} grain={false} exposure={exposure} />
+          <ViewfinderMemo cam={cam} items={beforeItems} scene={beforeScene} dof guides={false} grain={false} exposure={exposure} movingIds={movingIds} />
         </div>
         <span aria-hidden className="absolute inset-y-0 w-[3px] -translate-x-1/2 bg-[#eec27a]" style={{ left: `${pos}%` }} />
         <span aria-hidden className="absolute top-1/2 grid h-11 w-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-[3px] bg-[#2c2618] text-[15px] font-bold text-[#eec27a] shadow-[7px_7px_0_rgba(29,25,18,0.14)] ring-2 ring-[#f5b95e]"
@@ -4415,6 +4891,19 @@ function BeforeAfter({ cam, items, scene, exposure }: {
     </div>
   );
 }
+
+
+/* Memoized render layers (smoothness pass): during a drag only the moved
+   item re-renders; viewfinder / orbit / thumbnails skip unrelated renders. */
+const IconMemo = memo(Icon);
+const ViewfinderMemo = memo(Viewfinder);
+const ItemShapeMemo = memo(ItemShape);
+const PlanLabelsMemo = memo(PlanLabels);
+const MiniPlanMemo = memo(MiniPlan);
+const CatalogThumbMemo = memo(CatalogThumb);
+const Orbit3DMemo = memo(Orbit3D);
+const BeforeAfterMemo = memo(BeforeAfter);
+const StatCounterMemo = memo(StatCounter);
 
 /* ---------------- app ---------------- */
 type Tool = "select" | "wall" | "road" | "pan";
@@ -4457,10 +4946,9 @@ export function App() {
   // Home scrolls as a page; the editor is a fixed workspace. Reset the shell
   // scroller on every switch so the editor never opens half-scrolled away.
   useEffect(() => {
-    const top = { top: 0, left: 0, behavior: "instant" as ScrollBehavior };
-    document.querySelector("[data-generated-space-root]")?.scrollTo(top);
-    document.querySelector(".ss-page-scroll")?.scrollTo(top);
-    window.scrollTo(top);
+    document.querySelector("[data-generated-space-root]")?.scrollTo(0, 0);
+    document.querySelector(".ss-page-scroll")?.scrollTo(0, 0);
+    window.scrollTo(0, 0);
   }, [screen]);
   const [alignGuides, setAlignGuides] = useState<{ v: number[]; h: number[] }>({ v: [], h: [] });
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -4503,19 +4991,22 @@ export function App() {
   const startPanelResize = (side: "left" | "right") => (e: RPE) => {
     e.preventDefault();
     const startX = e.clientX, startW = side === "left" ? leftW : rightW;
-    let raf = 0; let lastX = startX;
+    let raf = 0; let pendingX = e.clientX;
     const apply = () => {
       raf = 0;
-      const dx = lastX - startX;
-      if (side === "left") setLeftW(Math.min(440, Math.max(200, startW + dx)));
-      else setRightW(Math.min(580, Math.max(300, startW - dx)));
+      const dx = pendingX - startX;
+      if (side === "left") setLeftW(Math.round(Math.min(440, Math.max(200, startW + dx))));
+      else setRightW(Math.round(Math.min(580, Math.max(300, startW - dx))));
     };
-    const move = (ev: PointerEvent) => { lastX = ev.clientX; if (!raf) raf = requestAnimationFrame(apply); };
+    const move = (ev: PointerEvent) => {
+      pendingX = ev.clientX;
+      if (!raf) raf = requestAnimationFrame(apply);
+    };
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      cancelAnimationFrame(raf); apply(); // land exactly where the pointer stopped
+      cancelAnimationFrame(raf); apply();
     };
-    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+    window.addEventListener("pointermove", move, { passive: true }); window.addEventListener("pointerup", up);
   };
   const [guides, setGuides] = useState(true);
   const [time, setTime] = useState(0);
@@ -4550,14 +5041,15 @@ export function App() {
   }, []);
   /* Sticky nav shrinks once the page scrolls (capture: page scrollers are inner divs). */
   useEffect(() => {
-    let raf = 0; let pendingTop = 0;
+    let raf = 0; let last = false;
     const onScroll = (e: Event) => {
       const t = e.target as HTMLElement | Document;
-      pendingTop = t instanceof Document ? window.scrollY : (t.scrollTop ?? 0);
-      if (raf) return; // coalesce a burst of scroll events into one frame
+      const top = t instanceof Document ? window.scrollY : (t.scrollTop ?? 0);
+      if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
-        setNavScrolled((prev) => (prev === pendingTop > 28 ? prev : pendingTop > 28));
+        const next = top > 28;
+        if (next !== last) { last = next; setNavScrolled(next); }
       });
     };
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
@@ -4603,12 +5095,14 @@ export function App() {
     startX: number; startY: number; origX: number; origY: number; origRot: number;
     panX: number; panY: number; moved: boolean;
   }>(null);
-  const [drawPreview, setDrawPreview] = useState<null | { x1: number; y1: number; x2: number; y2: number }>(null);
+  const [drawPreview, setDrawPreviewState] = useState<null | { x1: number; y1: number; x2: number; y2: number }>(null);
+  const drawPreviewRef = useRef<typeof drawPreview>(null);
+  const setDrawPreview = (v: typeof drawPreview) => { drawPreviewRef.current = v; setDrawPreviewState(v); };
   const importRef = useRef<HTMLInputElement | null>(null);
 
   const { scene, items, shots, keys } = doc;
-  const cameras = items.filter((i) => i.kind === "camera");
-  const cast = items.filter((i) => i.kind === "cast");
+  const cameras = useMemo(() => items.filter((i) => i.kind === "camera"), [items]);
+  const cast = useMemo(() => items.filter((i) => i.kind === "cast"), [items]);
   const selected = items.find((i) => i.id === selectedId) ?? null;
   const vfCam = cameras.find((c) => c.id === vfCamId) ?? cameras[0] ?? null;
 
@@ -4616,6 +5110,19 @@ export function App() {
     const k = interpKeys(keys[it.id], time);
     return k ? { ...it, x: k.x, y: k.y, rot: k.rot } : it;
   }), [items, keys, time]);
+  /* Cast whose keyframes are actually moving right now — they get the
+     walk cycle in every live preview; paused playback stands still. */
+  const movingIds = useMemo(() => {
+    const out = new Set<string>();
+    if (!playing) return out;
+    for (const it of items) {
+      if (it.kind !== "cast") continue;
+      const a = interpKeys(keys[it.id], time);
+      const b = interpKeys(keys[it.id], Math.min(scene.length, time + 0.14));
+      if (a && b && Math.hypot(b.x - a.x, b.y - a.y) > 0.015) out.add(it.id);
+    }
+    return out;
+  }, [items, keys, time, playing, scene.length]);
 
 
   useEffect(() => {
@@ -4634,7 +5141,12 @@ export function App() {
     return () => cancelAnimationFrame(raf);
   }, [playing, scene.length, loop]);
 
-  const flash = (msg: string) => { setNotice(msg); setTimeout(() => setNotice(""), 3200); };
+  const flashTimerRef = useRef(0);
+  const flash = (msg: string) => {
+    setNotice(msg);
+    window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setNotice(""), 3200);
+  };
   const pushHistory = useCallback((label = "Edit set") => {
     setPast((p) => [...p.slice(-59), { label, doc: JSON.stringify(doc), at: Date.now() }]); setFuture([]);
   }, [doc]);
@@ -4769,18 +5281,23 @@ export function App() {
   /* plan coordinates */
   const vbW = 68 / zoom, vbH = 44 / zoom;
   const vbX = pan.x - vbW / 2, vbY = pan.y - vbH / 2;
+  const planRectRef = useRef<DOMRect | null>(null);
   const toPlan = (e: { clientX: number; clientY: number }) => {
     const svg = svgRef.current; if (!svg) return { x: 0, y: 0 };
-    const r = svg.getBoundingClientRect();
+    // During a drag the canvas cannot move, so reuse the rect captured on
+    // pointer-down instead of forcing a layout read on every move event.
+    const r = planRectRef.current ?? svg.getBoundingClientRect();
     const scale = Math.min(r.width / vbW, r.height / vbH);
     const ox = (r.width - vbW * scale) / 2, oy = (r.height - vbH * scale) / 2;
     return { x: vbX + (e.clientX - r.left - ox) / scale, y: vbY + (e.clientY - r.top - oy) / scale, scale };
   };
   const snapV = (v: number) => (snap ? Math.round(v * 2) / 2 : Math.round(v * 10) / 10);
   const zoomAnimRef = useRef(0);
+  const wheelZoomRef = useRef({ raf: 0, factor: 1, clientX: 0, clientY: 0 });
   /** Smooth eased zoom (buttons / Fit / keys); wheel zoom stays cursor-anchored. */
   const animateZoom = (target: number, targetPan?: { x: number; y: number }) => {
     cancelAnimationFrame(zoomAnimRef.current);
+    if (prefersReducedMotion()) { setZoom(target); if (targetPan) setPan(targetPan); return; }
     const z0 = zoom, p0 = pan, p1 = targetPan ?? pan, t0 = performance.now();
     const step = (now: number) => {
       const f = Math.min(1, Math.max(0, (now - t0) / 280));
@@ -4795,6 +5312,7 @@ export function App() {
   const onItemDown = (e: RPE, it: Item) => {
     if (e.button !== 0) return; // middle/right drag pans (handled on the plan)
     e.stopPropagation();
+    planRectRef.current = svgRef.current?.getBoundingClientRect() ?? null;
     const p = toPlan(e);
     const isHandle = (e.target as Element).getAttribute("data-rotate-handle") === "1";
     setSelectedId(it.id);
@@ -4808,6 +5326,7 @@ export function App() {
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
   };
   const onPlanDown = (e: RPE) => {
+    planRectRef.current = svgRef.current?.getBoundingClientRect() ?? null;
     const p = toPlan(e);
     if (tool === "wall" || tool === "road") {
       dragRef.current = { type: "draw", startX: snapV(p.x), startY: snapV(p.y), origX: 0, origY: 0, origRot: 0, panX: pan.x, panY: pan.y, moved: false };
@@ -4820,11 +5339,11 @@ export function App() {
     }
     setSelectedId(null);
   };
-  const planMoveRaf = useRef(0);
-  const planMovePending = useRef<{ clientX: number; clientY: number } | null>(null);
-  const applyPlanMove = (coords: { clientX: number; clientY: number }) => {
+  const dragRafRef = useRef(0);
+  const dragPointRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const applyPlanMove = (pt: { clientX: number; clientY: number }) => {
     const drag = dragRef.current; if (!drag) return;
-    const p = toPlan(coords);
+    const p = toPlan(pt);
     drag.moved = true;
     if (drag.type === "move" && drag.id) {
       const moving = items.find((i) => i.id === drag.id);
@@ -4846,43 +5365,45 @@ export function App() {
           }
         }
       }
-      setAlignGuides({ v, h });
-      updateItem(drag.id, { x: Math.round(nx * 20) / 20, y: Math.round(ny * 20) / 20 });
+      setAlignGuides((prev) =>
+        prev.v.length === v.length && prev.h.length === h.length &&
+        prev.v.every((x, i) => x === v[i]) && prev.h.every((y, i) => y === h[i])
+          ? prev : { v, h });
+      const fx = Math.round(nx * 20) / 20, fy = Math.round(ny * 20) / 20;
+      if (!moving || moving.x !== fx || moving.y !== fy) updateItem(drag.id, { x: fx, y: fy });
     } else if (drag.type === "rotate" && drag.id) {
       const it = items.find((i) => i.id === drag.id); if (!it) return;
       let rot = bearing(it.x, it.y, p.x, p.y);
       if (snap) rot = Math.round(rot / 5) * 5;
-      updateItem(drag.id, { rot: Math.round(rot) % 360 });
+      const fr = Math.round(rot) % 360;
+      if (it.rot !== fr) updateItem(drag.id, { rot: fr });
     } else if (drag.type === "pan") {
       setPan({ x: drag.panX - (p.x - drag.startX), y: drag.panY - (p.y - drag.startY) });
     } else if (drag.type === "draw") {
       setDrawPreview({ x1: drag.startX, y1: drag.startY, x2: snapV(p.x), y2: snapV(p.y) });
     }
   };
-  /* Pointer events can fire faster than the display refreshes; keep only the
-     latest point and apply it once per frame so dragging stays at 60fps. */
+  /** Pointer events can fire far faster than the display refreshes; keep only
+      the latest point and apply it once per animation frame (60fps drag). */
   const onPlanMove = (e: RPE) => {
     if (!dragRef.current) return;
-    planMovePending.current = { clientX: e.clientX, clientY: e.clientY };
-    if (!planMoveRaf.current) {
-      planMoveRaf.current = requestAnimationFrame(() => {
-        planMoveRaf.current = 0;
-        const c = planMovePending.current; planMovePending.current = null;
-        if (c) applyPlanMove(c);
-      });
-    }
+    dragPointRef.current = { clientX: e.clientX, clientY: e.clientY };
+    if (dragRafRef.current) return;
+    dragRafRef.current = requestAnimationFrame(() => {
+      dragRafRef.current = 0;
+      const pt = dragPointRef.current; dragPointRef.current = null;
+      if (pt) applyPlanMove(pt);
+    });
   };
   const onPlanUp = () => {
-    cancelAnimationFrame(planMoveRaf.current); planMoveRaf.current = 0;
-    const pending = planMovePending.current; planMovePending.current = null;
-    if (pending) applyPlanMove(pending); // final position before the drag ends
+    cancelAnimationFrame(dragRafRef.current); dragRafRef.current = 0;
+    const pendingPt = dragPointRef.current; dragPointRef.current = null;
+    if (pendingPt && dragRef.current) applyPlanMove(pendingPt);
+    planRectRef.current = null;
     const drag = dragRef.current; dragRef.current = null;
     setAlignGuides({ v: [], h: [] });
-    if (drag?.type === "draw" && drawPreview) {
-      const end = pending ? toPlan(pending) : null;
-      const { x1, y1 } = drawPreview;
-      const x2 = end ? snapV(end.x) : drawPreview.x2;
-      const y2 = end ? snapV(end.y) : drawPreview.y2;
+    if (drag?.type === "draw" && drawPreviewRef.current) {
+      const { x1, y1, x2, y2 } = drawPreviewRef.current;
       const len = Math.hypot(x2 - x1, y2 - y1);
       setDrawPreview(null);
       if (len >= 2) {
@@ -4900,8 +5421,8 @@ export function App() {
     }
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
       if (presentOpen) return; // presentation tour owns the keyboard
       const tag = (e.target as HTMLElement).tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -4930,10 +5451,12 @@ export function App() {
           y: selected.y + (e.key === "ArrowDown" ? s : e.key === "ArrowUp" ? -s : 0),
         });
       }
-    };
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, []);
 
   /* persistence */
   const scenesQuery = useQuery({ queryKey: ["scenes"], queryFn: () => api.listScenes({}) });
@@ -4966,6 +5489,22 @@ export function App() {
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  /* Debounced recovery copy: writes ~1.2s after editing pauses, on idle time,
+     so a crash loses seconds — without stringifying the doc mid-drag. */
+  useEffect(() => {
+    if (screen !== "editor") return;
+    const t = window.setTimeout(() => {
+      const write = () => {
+        try {
+          localStorage.setItem("cbv-draft",
+            JSON.stringify({ doc: docRef.current, savedAt: Date.now(), savedId: savedIdRef.current }));
+        } catch { /* storage full */ }
+      };
+      if ("requestIdleCallback" in window) window.requestIdleCallback(write, { timeout: 2000 });
+      else write();
+    }, 1200);
+    return () => window.clearTimeout(t);
+  }, [doc, screen]);
   /* Discard the recovery copy silently when the server copy is newer. */
   useEffect(() => {
     if (!pendingDraft || pendingDraft.savedId == null || !scenesQuery.data) return;
@@ -5142,21 +5681,21 @@ export function App() {
   };
 
   /* studio computations */
-  const lights = items.filter((i) => i.kind === "light");
-  const mics = items.filter((i) => i.kind === "mic");
+  const lights = useMemo(() => items.filter((i) => i.kind === "light"), [items]);
+  const mics = useMemo(() => items.filter((i) => i.kind === "mic"), [items]);
   const subject = cast[0] ?? null;
-  const lightAtSubject = subject
+  const lightAtSubject = useMemo(() => subject
     ? lights.reduce((sum, l) => sum + lightContribution(l, subject), 0)
       + (scene.timeOfDay === "Day" ? scene.sunIntensity / 8 : scene.timeOfDay === "Night" ? 0.4 : 3)
       + (scene.houseLights ? 2.5 : 0)
-    : 0;
+    : 0, [subject, lights, scene.timeOfDay, scene.sunIntensity, scene.houseLights]);
   const exposureStops = (cam: Item) => {
     const evSetting = Math.log2((cam.aperture ** 2) * cam.shutter) - Math.log2(cam.iso / 100);
     const evScene = Math.log2(Math.max(0.05, lightAtSubject) * 22);
     return Math.round((evScene - evSetting) * 10) / 10;
   };
   /* Chapter 1 echo estimate: RT60 = 0.161 × room volume / total absorption (SI). */
-  const acoustics = (() => {
+  const acoustics = useMemo(() => {
     const L = ftToM(scene.roomL), W = ftToM(scene.roomW), H = ftToM(scene.roomH);
     const volume = L * W * H;
     let absorption = 2 * L * W * 0.1 + 2 * (L + W) * H * 0.08; // floor/ceiling + walls (sabins)
@@ -5174,9 +5713,9 @@ export function App() {
           + (pickups.reduce((a, x) => a + x.quality, 0) / pickups.length) * 0.55)))
       : Math.max(5, Math.min(98, Math.round(roomScore - 14)));
     return { volume, absorption, rt60, score, pickups };
-  })();
+  }, [scene, items, mics, cast]);
   const echoScore = acoustics.score;
-  const equipTotals = (() => {
+  const equipTotals = useMemo(() => {
     let buy = 0, rent = 0;
     for (const i of items) {
       if (i.kind === "cast" || i.kind === "wall" || i.kind === "road") continue;
@@ -5187,7 +5726,7 @@ export function App() {
       else if (i.ownRent === "rent") rent += i.rentPrice;
     }
     return { buy, rent };
-  })();
+  }, [items]);
   /* One row per purchasable thing — equipment list and budget chart share it. */
   const equipRows = items.filter((i) => i.kind !== "cast" && i.kind !== "wall" && i.kind !== "road")
     .flatMap((it) => it.kind === "camera" ? [
@@ -5250,8 +5789,8 @@ export function App() {
   };
 
   /* ===== Next Level (Future Scope demo) ===== */
-  const anglesCovered = cameras.filter((c) => cast.some((p) => inFrame(c, p))).length;
-  const lightingScore = (() => {
+  const anglesCovered = useMemo(() => cameras.filter((c) => cast.some((p) => inFrame(c, p))).length, [cameras, cast]);
+  const lightingScore = useMemo(() => {
     if (!lights.length) return 16;
     const bright = clampN(100 - Math.abs(Math.log2(Math.max(0.15, lightAtSubject) / 7)) * 26, 8, 100);
     const powers = lights.map((l) => (subject ? Math.max(1, lightLux(l, subject)) : Math.max(1, l.power * l.intensity / 100)));
@@ -5261,7 +5800,7 @@ export function App() {
       ? lights.filter((l) => cast.some((c) => Math.abs(angleDiff(bearing(l.x, l.y, c.x, c.y), l.rot)) < 50)).length / lights.length
       : 0.5;
     return Math.round(clampN(bright * 0.45 + balance * 0.3 + aim * 100 * 0.25, 5, 99));
-  })();
+  }, [lights, lightAtSubject, subject, cast]);
   const budgetUsed = equipTotals.buy + equipTotals.rent;
   const budgetPct = scene.budget > 0 ? Math.round((budgetUsed / scene.budget) * 100) : 0;
   const shotCount = shots.length || cameras.length;
@@ -5846,10 +6385,10 @@ export function App() {
     <header className={`sticky top-0 z-40 flex-none border-b-2 border-[var(--ink)] bg-[var(--surface)] pt-safe transition-shadow duration-200 ${navScrolled ? "shadow-[0_6px_0_rgba(29,25,18,0.08)]" : ""}`}>
       <div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-4 sm:px-6">
         <button type="button" aria-label="StudioSim — go to home" onClick={() => goPage("home")}
-          className={`flex shrink-0 items-center gap-2.5 pr-1 text-left transition-all duration-200 ${navScrolled ? "py-1.5" : "py-2.5"}`}>
+          className={`flex shrink-0 items-center gap-2.5 pr-1 text-left transition-[padding] duration-200 ease-out ${navScrolled ? "py-1.5" : "py-2.5"}`}>
           <LogoMark size={navScrolled ? 30 : 38} />
           <span className="leading-none">
-            <span className={`font-display block font-semibold transition-all duration-200 ${navScrolled ? "text-[19px]" : "text-[23px]"}`}>StudioSim</span>
+            <span className={`font-display block font-semibold transition-[font-size] duration-200 ease-out ${navScrolled ? "text-[19px]" : "text-[23px]"}`}>StudioSim</span>
             <span className={`ss-kicker mt-1 block !text-[8.5px] text-[var(--accent)] transition-opacity duration-200 ${navScrolled ? "hidden" : ""}`}>Virtual studio</span>
           </span>
         </button>
@@ -5863,18 +6402,18 @@ export function App() {
           title="Search sets, templates, gear, bodies and lenses (Ctrl/⌘+K)"
           className="ml-auto flex shrink-0 items-center gap-2 rounded-[3px] border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-[13px] font-bold text-[var(--dim)] hover:border-[var(--ink)] hover:text-[var(--text)] lg:ml-3"
           onClick={() => { setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}>
-          <Icon name="search" size={15} />
+          <IconMemo name="search" size={15} />
           <span className="hidden xl:inline">Search</span>
           <span aria-hidden className="ss-kbd hidden xl:inline">⌘K</span>
         </button>
         <button type="button" aria-label="Present to class — presentation mode" onClick={openPresentation}
           className="flex shrink-0 items-center gap-1.5 rounded-[3px] border border-[var(--ink)] bg-[#171310] px-4 py-2 text-[13px] font-bold text-[#f5b95e] hover:bg-[var(--accent)] hover:text-[#fff8ec]">
-          <Icon name="present" size={15} /><span className="hidden sm:inline">Present to Class</span><span className="sm:hidden">Present</span>
+          <IconMemo name="present" size={15} /><span className="hidden sm:inline">Present to Class</span><span className="sm:hidden">Present</span>
         </button>
         <button type="button" aria-label={navOpen ? "Close navigation menu" : "Open navigation menu"}
           aria-expanded={navOpen} aria-haspopup="true" onClick={() => setNavOpen(!navOpen)}
           className="grid h-10 w-10 shrink-0 place-items-center rounded-[3px] text-[var(--text)] hover:bg-[var(--surface2)] lg:hidden">
-          <Icon name={navOpen ? "close" : "menu"} size={22} />
+          <IconMemo name={navOpen ? "close" : "menu"} size={22} />
         </button>
       </div>
       {navOpen && (
@@ -5944,7 +6483,7 @@ export function App() {
     setContactSent(true);
   };
   const infoShell = (num: string, kicker: string, title: ReactNode, lede: string, body: ReactNode) => (
-    <div className="ss-home-bg ss-page-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <div key={screen} className="ss-page-in ss-home-bg ss-page-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <div className="mx-auto w-full max-w-6xl px-4 pb-12 pt-8 sm:px-6 lg:pt-12">
         <p className="ss-kicker flex items-center gap-3 text-[var(--accent)]">
           <span>{num} — {kicker}</span>
@@ -5989,7 +6528,7 @@ export function App() {
                 {["2D set builder with rooms 2–30 m, height 2–6 m", "Lighting simulator with five classic presets",
                   "Camera simulator — body, lens, focal, aperture, ISO, shutter", "Podcast acoustics and echo score",
                   "Shot list, storyboard, call sheet PDF, budget", "Owner / Reviewer / Administrator roles, revocable sharing"].map((t) => (
-                  <li key={t} className="flex gap-2"><span className="mt-0.5 shrink-0 text-[var(--accent)]"><Icon name="check" size={14} /></span>{t}</li>
+                  <li key={t} className="flex gap-2"><span className="mt-0.5 shrink-0 text-[var(--accent)]"><IconMemo name="check" size={14} /></span>{t}</li>
                 ))}
               </ul>
             </div>
@@ -6089,7 +6628,7 @@ export function App() {
             className="rounded-[3px] border border-[#f5b95e] bg-[#96450a] px-6 py-2.5 text-[13px] font-bold text-[#fff7e8] hover:bg-[#7e3a08]">Open Next Level Studio</button>
           <button type="button" onClick={openPresentation}
             className="flex items-center gap-2 text-[13px] font-bold text-[#eec27a] underline decoration-[#f5b95e]/60 underline-offset-[6px] hover:text-[#fff7e8]">
-            <Icon name="present" size={16} /> Present to Class</button>
+            <IconMemo name="present" size={16} /> Present to Class</button>
         </div>
       </section>
     </>);
@@ -6169,7 +6708,7 @@ export function App() {
           {contactSent ? (
             <div role="status" className="border border-[var(--accent-bright)] bg-[var(--accent-soft)] px-6 py-7">
               <p className="flex items-center gap-3 text-[var(--accent)]">
-                <span className="grid h-10 w-10 place-items-center rounded-[2px] bg-[var(--ink)] text-[#f3efe3]"><Icon name="check" size={20} /></span>
+                <span className="grid h-10 w-10 place-items-center rounded-[2px] bg-[var(--ink)] text-[#f3efe3]"><IconMemo name="check" size={20} /></span>
                 <span className="font-display text-[26px] font-semibold text-[var(--text)]">Message saved — thank you, {contact.name.trim().split(" ")[0]}.</span>
               </p>
               <p className="mt-3 max-w-lg text-[14px] leading-relaxed text-[#7c4a12]">
@@ -6197,7 +6736,7 @@ export function App() {
               </div>
               <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-3">
                 <button type="submit" className={`${btnActive} flex items-center gap-2 px-7 py-2.5`}>
-                  <Icon name="mail" size={16} /> Send message</button>
+                  <IconMemo name="mail" size={16} /> Send message</button>
                 <span className="font-mono text-[11px] text-[var(--dim)]">Saved on this device, in this browser.</span>
               </div>
             </form>
@@ -6218,7 +6757,7 @@ export function App() {
                 </div>
                 <button type="button" aria-label={`Copy ${label} handle ${value}`}
                   className="flex shrink-0 items-center gap-1.5 rounded-[3px] border border-[var(--ink)] px-3 py-1.5 text-[12px] font-bold hover:bg-[var(--surface2)]"
-                  onClick={() => void copyHandle(label, value)}><Icon name="copy" size={14} /> Copy</button>
+                  onClick={() => void copyHandle(label, value)}><IconMemo name="copy" size={14} /> Copy</button>
               </div>
             ))}
           </dl>
@@ -6229,21 +6768,30 @@ export function App() {
   const infoPage = screen === "about" ? aboutPage : screen === "features" ? featuresPage
     : screen === "contact" ? contactPage : screen === "faq" ? faqPage : null;
 
-  const gridLines = [];
-  if (showGrid) {
-    for (let x = Math.floor(vbX); x <= vbX + vbW; x++) {
-      gridLines.push(<line key={`v${x}`} x1={x} y1={vbY} x2={x} y2={vbY + vbH}
-        stroke="#8a6a34" strokeOpacity={x % 5 === 0 ? 0.22 : 0.09} strokeWidth={x % 5 === 0 ? 0.055 : 0.032} />);
+  const gridLines = useMemo(() => {
+    const lines: ReactNode[] = [];
+    if (showGrid) {
+      for (let x = Math.floor(vbX); x <= vbX + vbW; x++) {
+        lines.push(<line key={`v${x}`} x1={x} y1={vbY} x2={x} y2={vbY + vbH}
+          stroke="#8a6a34" strokeOpacity={x % 5 === 0 ? 0.22 : 0.09} strokeWidth={x % 5 === 0 ? 0.055 : 0.032} />);
+      }
+      for (let y = Math.floor(vbY); y <= vbY + vbH; y++) {
+        lines.push(<line key={`h${y}`} x1={vbX} y1={y} x2={vbX + vbW} y2={y}
+          stroke="#8a6a34" strokeOpacity={y % 5 === 0 ? 0.22 : 0.09} strokeWidth={y % 5 === 0 ? 0.055 : 0.032} />);
+      }
     }
-    for (let y = Math.floor(vbY); y <= vbY + vbH; y++) {
-      gridLines.push(<line key={`h${y}`} x1={vbX} y1={y} x2={vbX + vbW} y2={y}
-        stroke="#8a6a34" strokeOpacity={y % 5 === 0 ? 0.22 : 0.09} strokeWidth={y % 5 === 0 ? 0.055 : 0.032} />);
-    }
-  }
+    return lines;
+  }, [showGrid, vbX, vbY, vbW, vbH]);
   const floorTint = scene.floor.includes("Wood") ? "#f3ead6" : scene.floor.includes("Asphalt") ? "#e3e1da"
     : scene.floor.includes("Grass") ? "#e2e8d2" : scene.floor.includes("Stage") ? "#efe3cc" : "#f1ead9";
   const planTier = (i: Item) => i.kind === "road" ? 0 : i.label === "Rug" ? 1 : i.kind === "wall" ? 2 : i.kind === "set" ? 3 : 4;
-  const sortedItems = [...renderedItems].sort((a, b) => planTier(a) - planTier(b));
+  const sortedItems = useMemo(
+    () => [...renderedItems].sort((a, b) => planTier(a) - planTier(b)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [renderedItems]);
+  const planLabelBounds = useMemo(
+    () => ({ x1: vbX + 0.4, y1: vbY + 0.4, x2: vbX + vbW - 0.4, y2: vbY + vbH - 0.4 }),
+    [vbX, vbY, vbW, vbH]);
 
   /* Presentation script — the POINT first, features as evidence.
      Narrative: title → problem → users → solution → scope → live demo
@@ -6331,7 +6879,7 @@ export function App() {
       {screen !== "editor" ? (<>
         {siteNav}
         {screen !== "home" ? infoPage : (
-        <div className="ss-home-bg ss-page-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div key="home" className="ss-page-in ss-home-bg ss-page-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <div className="mx-auto w-full max-w-6xl px-4 pb-12 pt-5 sm:px-6 lg:py-8">
 
             <div className="mt-4 grid gap-10 lg:mt-8 lg:grid-cols-[1.02fr_1fr] lg:gap-14">
@@ -6358,11 +6906,11 @@ export function App() {
                   <button type="button" aria-label="Load the one-click class demo set"
                     className="flex items-center gap-2 rounded-[3px] border border-[var(--accent)] bg-[var(--accent-soft)] px-5 py-3 text-[14px] font-bold text-[var(--accent)] hover:bg-[#fbe3ba]"
                     onClick={loadDemoSet}>
-                    <Icon name="spark" size={16} /> Demo Set</button>
+                    <IconMemo name="spark" size={16} /> Demo Set</button>
                   <button type="button" aria-label="Present to class — presentation mode"
                     className="flex items-center gap-2 text-[14px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] decoration-2 underline-offset-[6px] hover:text-[var(--text)]"
                     onClick={openPresentation}>
-                    <Icon name="present" size={17} /> Present to Class</button>
+                    <IconMemo name="present" size={17} /> Present to Class</button>
                 </div>
                 {/* Contents index, not chips */}
                 <dl className="mt-10 max-w-md">
@@ -6399,7 +6947,7 @@ export function App() {
                   onClick={() => setScreen("editor")}>
                   <span className="ss-filmstrip block" aria-hidden />
                   <span className="block aspect-[16/10] overflow-hidden border-x border-[var(--border)]">
-                    <MiniPlan doc={doc} />
+                    <MiniPlanMemo doc={doc} />
                   </span>
                   <span className="ss-filmstrip block" aria-hidden />
                   <span className="flex items-baseline gap-3 px-2 py-3.5">
@@ -6451,7 +6999,7 @@ export function App() {
                           try { loadDoc(normalizeDoc(JSON.parse(sv.data) as Doc), sv.id); flash(`Opened “${sv.name}”.`); }
                           catch { flash("That saved set could not be read."); }
                         }}>
-                        <span className="text-[var(--accent)]"><Icon name="clock" size={17} /></span>
+                        <span className="text-[var(--accent)]"><IconMemo name="clock" size={17} /></span>
                         <span>
                           <span className="font-display block max-w-[220px] truncate text-[16px] font-semibold leading-tight">{sv.name}</span>
                           <span className="block font-mono text-[10.5px] text-[var(--dim)]">
@@ -6514,7 +7062,7 @@ export function App() {
                         }}>
                         <span className="ss-filmstrip block" aria-hidden />
                         <span className="block aspect-[16/10] overflow-hidden bg-[#f3ead6]">
-                          {parsed ? <MiniPlan doc={parsed} /> : (
+                          {parsed ? <MiniPlanMemo doc={parsed} /> : (
                             <span className="grid h-full place-items-center text-[13px] text-[var(--dim)]">Preview unavailable</span>)}
                         </span>
                         <span className="block px-2 pt-3">
@@ -6586,7 +7134,7 @@ export function App() {
                     onClick={() => { loadDoc(templateDoc(t.name), null); flash(`${t.name} loaded — drag anything to make it yours.`); }}>
                     <span className="ss-filmstrip block" aria-hidden />
                     <span className="block aspect-[16/10] overflow-hidden bg-[#f3ead6]">
-                      <MiniPlan doc={t.doc} />
+                      <MiniPlanMemo doc={t.doc} />
                     </span>
                     <span className="block px-2 py-3">
                       <span className="flex items-baseline gap-2.5">
@@ -6619,7 +7167,7 @@ export function App() {
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
                     <button type="button" aria-label="Present to class from Next Level band"
                       className="flex items-center gap-2 rounded-[3px] border border-[#f5b95e] bg-[#96450a] px-6 py-2.5 text-[13px] font-bold text-[#fff7e8] hover:bg-[#7e3a08]"
-                      onClick={openPresentation}><Icon name="present" size={16} /> Present to Class</button>
+                      onClick={openPresentation}><IconMemo name="present" size={16} /> Present to Class</button>
                     <button type="button" className="text-[13px] font-bold text-[#eec27a] underline decoration-[#f5b95e]/60 underline-offset-[6px] hover:text-[#fff7e8]"
                       onClick={() => setModal("wow")}>Open Next Level Studio</button>
                   </div>
@@ -6634,7 +7182,7 @@ export function App() {
                       style={{ animationDelay: `${i * 70}ms` }}
                       onClick={() => setModal("wow")}>
                       <span className="flex items-center justify-between text-[#f5b95e]">
-                        <Icon name={icon} size={22} strokeWidth={1.5} />
+                        <IconMemo name={icon} size={22} strokeWidth={1.5} />
                         <span aria-hidden className="font-mono text-[11px] text-[#a8977a]">{String(i + 1).padStart(2, "0")}</span>
                       </span>
                       <span className="font-display mt-3 block text-[19px] font-semibold leading-tight">{title}</span>
@@ -6643,12 +7191,12 @@ export function App() {
                   ))}
                 </div>
                 <div className="mt-8 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 lg:grid-cols-6">
-                  <StatCounter dark value={anglesCovered} label="Angles on cast" sub={`of ${cameras.length} cameras`} />
-                  <StatCounter dark value={lightingScore} label="Lighting score" sub="of 100" />
-                  <StatCounter dark value={echoScore} label="Echo score" sub={`RT60 ${acoustics.rt60.toFixed(2)}s`} />
-                  <StatCounter dark value={shotCount} label="Shots planned" />
-                  <StatCounter dark value={items.length} label="Objects on plan" />
-                  <StatCounter dark value={budgetPct} label="Budget used" format={(n) => `${Math.round(n)}%`} sub={fmtINR(budgetUsed)} />
+                  <StatCounterMemo dark value={anglesCovered} label="Angles on cast" sub={`of ${cameras.length} cameras`} />
+                  <StatCounterMemo dark value={lightingScore} label="Lighting score" sub="of 100" />
+                  <StatCounterMemo dark value={echoScore} label="Echo score" sub={`RT60 ${acoustics.rt60.toFixed(2)}s`} />
+                  <StatCounterMemo dark value={shotCount} label="Shots planned" />
+                  <StatCounterMemo dark value={items.length} label="Objects on plan" />
+                  <StatCounterMemo dark value={budgetPct} label="Budget used" format={(n) => `${Math.round(n)}%`} sub={fmtINR(budgetUsed)} />
                 </div>
                 <p aria-hidden className="font-hand mt-6 rotate-[-1deg] text-[21px] text-[#f5b95e]">
                   labelled future scope — viva-safe, promise
@@ -6691,7 +7239,7 @@ export function App() {
         </div>
         <button type="button" aria-label="Back to home dashboard" title="Home — your sets & templates"
           className="flex shrink-0 items-center gap-1.5 px-2 py-2 text-[12.5px] font-bold text-[var(--dim)] underline decoration-transparent underline-offset-4 hover:text-[var(--text)] hover:decoration-[var(--accent-bright)]"
-          onClick={() => setScreen("home")}><Icon name="home" size={15} /><span className="hidden md:inline">Home</span></button>
+          onClick={() => setScreen("home")}><IconMemo name="home" size={15} /><span className="hidden md:inline">Home</span></button>
         <span aria-hidden className="mx-1.5 hidden h-8 w-px bg-[var(--border)] sm:block" />
         <span className="min-w-0 flex-1 sm:flex-none">
           <input {...FIELDS.saveScene.name} aria-label="Scene name" value={scene.name}
@@ -6713,13 +7261,13 @@ export function App() {
           <button type="button" aria-label="Present to class — cinematic presentation mode"
             className="flex items-center gap-1.5 rounded-[3px] border border-[var(--ink)] bg-[#171310] px-4 py-2 text-[13px] font-bold text-[#f5b95e] hover:bg-[var(--accent)] hover:text-[#fff8ec]"
             title="Presentation mode for the class projector (Future Scope demo)"
-            onClick={openPresentation}><Icon name="present" size={15} /><span className="hidden sm:inline">Present</span></button>
+            onClick={openPresentation}><IconMemo name="present" size={15} /><span className="hidden sm:inline">Present</span></button>
           <button type="button" className="hidden items-center gap-1.5 rounded-[3px] border border-[var(--ink)] px-4 py-2 text-[13px] font-bold text-[var(--text)] hover:bg-[var(--surface2)] sm:flex"
             title="Share this set for client review"
-            onClick={() => setModal("review")}><Icon name="share" size={15} />Share</button>
+            onClick={() => setModal("review")}><IconMemo name="share" size={15} />Share</button>
           <button type="button" className="flex items-center gap-1.5 px-3 py-2 text-[13px] font-bold text-[var(--dim)] underline decoration-transparent underline-offset-4 hover:text-[var(--text)] hover:decoration-[var(--accent-bright)]"
             title="Export the plan, shot list, equipment or scene file"
-            onClick={() => setModal("file")}><Icon name="download" size={15} /><span className="hidden sm:inline">Export</span></button>
+            onClick={() => setModal("file")}><IconMemo name="download" size={15} /><span className="hidden sm:inline">Export</span></button>
           <button type="button" className={btnActive} disabled={saveMut.isPending || !canEdit}
             title="Save this set so you can reopen it later"
             onClick={() => saveMut.mutate()}>{saveMut.isPending ? "Saving…" : "Save"}</button>
@@ -6741,7 +7289,7 @@ export function App() {
                   <button key={m} type="button" role="menuitem"
                     className="flex w-full items-center gap-2.5 rounded-[2px] px-3 py-2 text-left text-[13.5px] font-medium hover:bg-[var(--surface2)]"
                     onClick={() => { setModal(m); setMoreOpen(false); }}>
-                    <span className="text-[var(--dim)]"><Icon name={icon} size={17} strokeWidth={1.5} /></span>{label}
+                    <span className="text-[var(--dim)]"><IconMemo name={icon} size={17} strokeWidth={1.5} /></span>{label}
                   </button>
                 ))}
                 <div className="my-1.5 h-px bg-[var(--border)]" aria-hidden />
@@ -6750,7 +7298,7 @@ export function App() {
                   <button key={pg} type="button" role="menuitem"
                     className="flex w-full items-center gap-2.5 rounded-[2px] px-3 py-2 text-left text-[13.5px] font-medium hover:bg-[var(--surface2)]"
                     onClick={() => { setMoreOpen(false); goPage(pg); }}>
-                    <span className="text-[var(--dim)]"><Icon name={icon} size={17} strokeWidth={1.5} /></span>{label}
+                    <span className="text-[var(--dim)]"><IconMemo name={icon} size={17} strokeWidth={1.5} /></span>{label}
                   </button>
                 ))}
                 <div className="my-1.5 h-px bg-[var(--border)]" aria-hidden />
@@ -6820,12 +7368,12 @@ export function App() {
             ["equipment", "gear", "Gear", "Equipment & budget", "Equipment list and buy-vs-rent budget"],
             ["callsheet", "clipboard", "Call sheet", "Call sheet", "Crew, schedule and call sheet PDF"]] as const).map(([m, icon, label, aria, tip]) => (
             <button key={m} type="button" aria-label={aria} title={tip} aria-current={modal === m || undefined}
-              className={`relative flex w-full flex-col items-center gap-1 rounded-[4px] px-1 py-2.5 transition-all ${modal === m
+              className={`relative flex w-full flex-col items-center gap-1 rounded-[4px] px-1 py-2.5 transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${modal === m
                 ? "bg-[var(--accent-soft)] text-[var(--accent)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent-bright)_35%,transparent)]"
                 : "text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"}`}
               onClick={() => setModal(m)}>
               {modal === m && <span aria-hidden className="absolute left-0 top-1/2 h-6 w-[3px] -translate-y-1/2 rounded-[3px] bg-[var(--accent-bright)]" />}
-              <Icon name={icon} size={22} strokeWidth={modal === m ? 2 : 1.7} />
+              <IconMemo name={icon} size={22} strokeWidth={modal === m ? 2 : 1.7} />
               <span className="text-[10.5px] font-bold leading-tight">{label}</span>
             </button>
           ))}
@@ -6834,37 +7382,37 @@ export function App() {
             ["project", "book", "Project", "Project — Chapter 1", "The Chapter 1 project behind StudioSim"],
             ["admin", "sliders", "Admin", "Admin — users & catalog", "Users, roles and the gear catalog"]] as const).map(([m, icon, label, aria, tip]) => (
             <button key={m} type="button" aria-label={aria} title={tip} aria-current={modal === m || undefined}
-              className={`relative flex w-full flex-col items-center gap-1 rounded-[4px] px-1 py-2.5 transition-all ${modal === m
+              className={`relative flex w-full flex-col items-center gap-1 rounded-[4px] px-1 py-2.5 transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${modal === m
                 ? "bg-[var(--accent-soft)] text-[var(--accent)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent-bright)_35%,transparent)]"
                 : "text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"}`}
               onClick={() => setModal(m)}>
               {modal === m && <span aria-hidden className="absolute left-0 top-1/2 h-6 w-[3px] -translate-y-1/2 rounded-[3px] bg-[var(--accent-bright)]" />}
-              <Icon name={icon} size={22} strokeWidth={modal === m ? 2 : 1.7} />
+              <IconMemo name={icon} size={22} strokeWidth={modal === m ? 2 : 1.7} />
               <span className="text-[10.5px] font-bold leading-tight">{label}</span>
             </button>
           ))}
           <span aria-hidden className="my-2.5 h-px w-8 bg-[var(--border)]" />
           <button type="button" aria-label="Present to class" title="Cinematic presentation mode (Future Scope demo)"
-            className="relative flex w-full flex-col items-center gap-1 rounded-[4px] bg-[#2c2618] px-1 py-2.5 text-[#eec27a] ring-1 ring-[#f5b95e]/50 transition-all hover:bg-[#3a3018]"
+            className="relative flex w-full flex-col items-center gap-1 rounded-[4px] bg-[#2c2618] px-1 py-2.5 text-[#eec27a] ring-1 ring-[#f5b95e]/50 transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out hover:bg-[#3a3018]"
             onClick={openPresentation}>
-            <Icon name="present" size={22} />
+            <IconMemo name="present" size={22} />
             <span className="text-[10.5px] font-bold leading-tight">Present</span>
           </button>
           <button type="button" aria-label="Next Level Studio" title="Next Level Studio — 3D orbit, AI lighting, camera moves (Future Scope demo)"
             aria-current={modal === "wow" || undefined}
-            className={`relative flex w-full flex-col items-center gap-1 rounded-[4px] px-1 py-2.5 transition-all ${modal === "wow"
+            className={`relative flex w-full flex-col items-center gap-1 rounded-[4px] px-1 py-2.5 transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${modal === "wow"
               ? "bg-[var(--accent-soft)] text-[var(--accent)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent-bright)_35%,transparent)]"
               : "text-[var(--accent)] hover:bg-[var(--accent-soft)]"}`}
             onClick={() => setModal("wow")}>
-            <Icon name="spark" size={22} />
+            <IconMemo name="spark" size={22} />
             <span className="text-[10.5px] font-bold leading-tight">Next Level</span>
           </button>
           <button type="button" aria-label="Help & shortcuts" title="Help & shortcuts ( ? )" aria-current={modal === "help" || undefined}
-            className={`relative mt-auto flex w-full flex-col items-center gap-1 rounded-[4px] px-1 py-2.5 transition-all ${modal === "help"
+            className={`relative mt-auto flex w-full flex-col items-center gap-1 rounded-[4px] px-1 py-2.5 transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${modal === "help"
               ? "bg-[var(--accent-soft)] text-[var(--accent)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent-bright)_35%,transparent)]"
               : "text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"}`}
             onClick={() => setModal("help")}>
-            <Icon name="help" size={22} />
+            <IconMemo name="help" size={22} />
             <span className="text-[10.5px] font-bold leading-tight">Help</span>
           </button>
         </nav>
@@ -6881,7 +7429,7 @@ export function App() {
             </div>
             <div className="relative">
               <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--faint)]">
-                <Icon name="search" size={16} />
+                <IconMemo name="search" size={16} />
               </span>
               <input id="catalog-search" aria-label="Search catalog" placeholder="Search catalog"
                 className="w-full !rounded-[3px] !bg-[var(--surface2)] py-2 pl-10 pr-4 shadow-[inset_0_1px_3px_rgba(90,64,20,0.08)]" value={catalogQuery}
@@ -6894,7 +7442,7 @@ export function App() {
                   const active = activeCat === cat.cat;
                   return (
                     <button key={cat.cat} type="button" aria-pressed={active}
-                      className={`flex items-center gap-1.5 rounded-[3px] px-3 py-1.5 text-[12px] font-bold transition-all ${active
+                      className={`flex items-center gap-1.5 rounded-[3px] px-3 py-1.5 text-[12px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${active
                         ? "bg-[#2c2618] text-[#fff7e8]"
                         : "bg-[var(--surface2)] text-[var(--dim)] ring-1 ring-[var(--border)] hover:text-[var(--text)] hover:ring-[var(--border-strong)]"}`}
                       onClick={() => setActiveCat(cat.cat)}>
@@ -6929,7 +7477,7 @@ export function App() {
                         className="card-lift group relative flex w-full items-center gap-2.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-left hover:border-[var(--border-strong)]">
                         <span aria-hidden className="h-9 w-11 shrink-0 overflow-hidden rounded-[4px] p-0.5 transition-transform group-hover:scale-[1.06]"
                           style={{ background: `color-mix(in srgb, ${KIND_COLOR[e.kind]} 9%, #f7efdc)`, boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${KIND_COLOR[e.kind]} 24%, transparent)` }}>
-                          <CatalogThumb entry={e} /></span>
+                          <CatalogThumbMemo entry={e} /></span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[13.5px] font-semibold leading-tight">{e.label}</span>
                           <span className="block whitespace-nowrap text-[10.5px] font-medium text-[var(--dim)]">{e.w} × {e.h} ft footprint</span>
@@ -6974,7 +7522,7 @@ export function App() {
                         onClick={() => addFromLibrary({ label: ci.name, kind: ci.kind as Kind, w: ci.widthFt, h: ci.depthFt, glyph: "◆" })}
                         className="card-lift group flex w-full items-center gap-3 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left hover:border-[var(--border-strong)] disabled:opacity-40">
                         <span aria-hidden className="h-10 w-12 shrink-0 overflow-hidden rounded-[4px] bg-[#f7efdc] p-0.5 ring-1 ring-[var(--border)]">
-                          <CatalogThumb entry={{ label: ci.name, kind: ci.kind as Kind, w: ci.widthFt, h: ci.depthFt, glyph: "◆" }} /></span>
+                          <CatalogThumbMemo entry={{ label: ci.name, kind: ci.kind as Kind, w: ci.widthFt, h: ci.depthFt, glyph: "◆" }} /></span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[13.5px] font-semibold leading-tight">{ci.name}</span>
                           <span className="block text-[11px] font-medium capitalize text-[var(--dim)]">{ci.kind} · {ci.widthFt} × {ci.depthFt} ft</span>
@@ -7038,18 +7586,26 @@ export function App() {
               addFromLibrary(entry, { x: snapV(p.x), y: snapV(p.y) });
             }}>
             <svg ref={svgRef} viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`} preserveAspectRatio="xMidYMid meet"
-              className="absolute inset-0 h-full w-full touch-none select-none"
+              className="ss-plan-svg absolute inset-0 h-full w-full touch-none select-none"
               style={{ background: floorTint, cursor: tool === "pan" ? "grab" : tool === "select" ? "default" : "crosshair" }}
               role="application" aria-label="Floor plan grid. Drag items to block the scene."
               onPointerDown={viewOnly ? undefined : onPlanDown} onPointerMove={viewOnly ? undefined : onPlanMove} onPointerUp={viewOnly ? undefined : onPlanUp}
               onContextMenu={(e) => e.preventDefault()}
               onWheel={(e) => {
-                const p = toPlan(e);
-                const step = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
-                const nz = Math.min(3.2, Math.max(0.45, zoom * Math.exp(-step * 0.0016)));
-                // keep the plan point under the cursor fixed while zooming
-                setPan({ x: p.x - (p.x - pan.x) * (zoom / nz), y: p.y - (p.y - pan.y) * (zoom / nz) });
-                setZoom(nz);
+                // Coalesce wheel bursts into one zoom step per frame.
+                const w = wheelZoomRef.current;
+                w.factor *= e.deltaY < 0 ? 1.12 : 0.89;
+                w.clientX = e.clientX; w.clientY = e.clientY;
+                if (w.raf) return;
+                w.raf = requestAnimationFrame(() => {
+                  w.raf = 0;
+                  const factor = w.factor; w.factor = 1;
+                  const p = toPlan(w);
+                  const nz = Math.min(3.2, Math.max(0.45, zoom * factor));
+                  // keep the plan point under the cursor fixed while zooming
+                  setPan({ x: p.x - (p.x - pan.x) * (zoom / nz), y: p.y - (p.y - pan.y) * (zoom / nz) });
+                  setZoom(nz);
+                });
               }}>
               <defs>
                 <linearGradient id="cone-cam" x1="0.5" y1="1" x2="0.5" y2="0">
@@ -7156,7 +7712,7 @@ export function App() {
               {sortedItems.map((it) => (
                 <g key={it.id} className="plan-item" onPointerDown={viewOnly ? undefined : (e) => onItemDown(e, it)}>
                   <title>{it.label}{it.kind === "camera" ? ` — ${bodyById(it.bodyId).name} + ${lensById(it.lensId).short} @ ${it.focal}mm` : ""} (drag to move, R to rotate)</title>
-                  <ItemShape it={it} selected={it.id === selectedId} showCones={showCones} />
+                  <ItemShapeMemo it={it} selected={it.id === selectedId} showCones={showCones} />
                 </g>
               ))}
               {(alignGuides.v.length > 0 || alignGuides.h.length > 0) && (
@@ -7171,8 +7727,7 @@ export function App() {
                   ))}
                 </g>
               )}
-              <PlanLabels items={sortedItems} selectedId={selectedId}
-                bounds={{ x1: vbX + 0.4, y1: vbY + 0.4, x2: vbX + vbW - 0.4, y2: vbY + vbH - 0.4 }} />
+              <PlanLabelsMemo items={sortedItems} selectedId={selectedId} bounds={planLabelBounds} />
               {drawPreview && (
                 <line x1={drawPreview.x1} y1={drawPreview.y1} x2={drawPreview.x2} y2={drawPreview.y2}
                   stroke={tool === "wall" ? "#3a342c" : "#43464c"} strokeWidth={tool === "wall" ? 0.68 : 3} strokeLinecap="round" opacity="0.85" />
@@ -7180,11 +7735,11 @@ export function App() {
               <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="url(#paper-vig)" pointerEvents="none" />
             </svg>
             {/* floating tools */}
-            <div className="absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-[3px] border border-[var(--border)] bg-[var(--surface)] p-1">
+            <div className="absolute left-1/2 top-3 z-10 flex max-w-[calc(100%-0.75rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-[3px] border border-[var(--border)] bg-[var(--surface)] p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 [&_button]:whitespace-nowrap">
               {([["select", "↖", "Select", "Select and drag items (V)"], ["wall", "━", "Wall", "Drag on the plan to draw a wall"],
                 ["road", "║", "Road", "Drag on the plan to lay a road"], ["pan", "✥", "Pan", "Drag to pan the plan (H)"]] as [Tool, string, string, string][]).map(([t, icon, label, tip]) => (
                 <button key={t} type="button" aria-pressed={tool === t} aria-label={`${label} tool`} title={tip}
-                  className={`rounded-[3px] px-2.5 py-1.5 text-[11.5px] font-bold transition-all sm:px-3.5 sm:text-[12.5px] ${tool === t
+                  className={`rounded-[3px] px-2.5 py-1.5 text-[11.5px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out sm:px-3.5 sm:text-[12.5px] ${tool === t
                     ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"}`}
                   onClick={() => setTool(t)}><span aria-hidden className="mr-1">{icon}</span>{label}</button>
               ))}
@@ -7195,11 +7750,11 @@ export function App() {
                 disabled={!future.length} onClick={redo} aria-label="Redo" title="Redo (Ctrl/⌘+Shift+Z)">↪</button>
               <button type="button" className="grid place-items-center rounded-[3px] px-2 py-1.5 text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"
                 onClick={() => setModal("history")} aria-label="Undo history list" title="Undo history — jump to any earlier state">
-                <Icon name="clock" size={15} /></button>
+                <IconMemo name="clock" size={15} /></button>
               <button type="button" className="grid place-items-center rounded-[3px] px-2 py-1.5 text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"
                 onClick={() => { setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}
                 aria-label="Search sets, templates and gear (Ctrl K)" title="Search everything (Ctrl/⌘+K)">
-                <Icon name="search" size={15} /></button>
+                <IconMemo name="search" size={15} /></button>
               <div className="relative">
                 <button type="button" aria-haspopup="true" aria-expanded={viewOpen} title="Snap, cones and grid"
                   className="rounded-[3px] px-2.5 py-1.5 text-[11.5px] font-bold text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] sm:px-3.5 sm:text-[12.5px]"
@@ -7249,7 +7804,7 @@ export function App() {
               <div className="flex overflow-hidden rounded-[3px] bg-[var(--surface2)] p-0.5" role="group" aria-label="Units">
                 {(["ft", "m"] as const).map((u) => (
                   <button key={u} type="button" aria-pressed={scene.units === u}
-                    className={`rounded-[3px] px-2.5 py-0.5 font-bold transition-all ${scene.units === u ? "bg-[#2c2618] text-[#fff7e8] shadow" : "text-[var(--dim)]"}`}
+                    className={`rounded-[3px] px-2.5 py-0.5 font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${scene.units === u ? "bg-[#2c2618] text-[#fff7e8] shadow" : "text-[var(--dim)]"}`}
                     onClick={() => updateScene({ units: u })}>{u}</button>
                 ))}
               </div>
@@ -7306,9 +7861,9 @@ export function App() {
               </div>
               {vfOpen && (<>
               <div className="mt-2 overflow-hidden rounded-[4px] bg-black shadow-[6px_6px_0_rgba(29,25,18,0.16)] ring-1 ring-black/30">
-                <Viewfinder cam={vfCam ? (renderedItems.find((i) => i.id === vfCam.id) ?? vfCam) : null}
+                <ViewfinderMemo cam={vfCam ? (renderedItems.find((i) => i.id === vfCam.id) ?? vfCam) : null}
                   items={renderedItems} scene={scene} dof={dof} guides={guides} grain={grain}
-                  exposure={vfCam ? exposureStops(vfCam) : undefined} />
+                  exposure={vfCam ? exposureStops(vfCam) : undefined} movingIds={movingIds} />
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pt-2.5 text-[12px] font-medium text-[var(--dim)]">
                 <span>{scene.floor} · {scene.timeOfDay}</span>
@@ -7332,7 +7887,7 @@ export function App() {
                   <span className="shrink-0 whitespace-nowrap font-mono text-[12px] font-semibold">{vfCam.focal}mm · {effFocal(vfCam)}eq</span>
                   {[24, 35, 50, 85].filter((f) => f >= lensById(vfCam.lensId).minF && f <= lensById(vfCam.lensId).maxF).map((f) => (
                     <button key={f} type="button"
-                      className={`rounded-[3px] px-2.5 py-1 text-[12px] font-bold transition-all ${vfCam.focal === f
+                      className={`rounded-[3px] px-2.5 py-1 text-[12px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${vfCam.focal === f
                         ? "text-[var(--on-accent)] bg-[#96450a]"
                         : "bg-[var(--surface2)] text-[var(--dim)] ring-1 ring-[var(--border)] hover:text-[var(--text)]"}`}
                       aria-label={`Set lens to ${f} millimetres`}
@@ -7345,7 +7900,7 @@ export function App() {
                   <span className="shrink-0 font-bold text-[var(--dim)]">Angle</span>
                   {([["Low", 2], ["Eye-level", 5.2], ["High", 9], ["Top-down", 16]] as const).map(([label, h]) => (
                     <button key={label} type="button"
-                      className={`rounded-[3px] px-2.5 py-1 text-[12px] font-bold transition-all ${Math.abs(vfCam.height - h) < 0.6
+                      className={`rounded-[3px] px-2.5 py-1 text-[12px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${Math.abs(vfCam.height - h) < 0.6
                         ? "text-[var(--on-accent)] bg-[#96450a]"
                         : "bg-[var(--surface2)] text-[var(--dim)] ring-1 ring-[var(--border)] hover:text-[var(--text)]"}`}
                       aria-label={`Set camera angle to ${label.toLowerCase()} at ${h} feet`}
@@ -7408,7 +7963,7 @@ export function App() {
               {([["details", "Details"], ["studio", "Studio"], ["shots", `Shots ${shots.length}`], ["checks", "Checks"]] as [RightTab, string][]).map(([t, label]) => (
                 <button key={t} type="button" role="tab" aria-selected={rightTab === t}
                   aria-label={t === "shots" ? `Shot List ${shots.length}` : label}
-                  className={`flex-1 rounded-[3px] px-2 py-2 text-[12.5px] font-bold transition-all ${rightTab === t
+                  className={`flex-1 rounded-[3px] px-2 py-2 text-[12.5px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${rightTab === t
                     ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
                   onClick={() => setRightTab(t)}>{label}</button>
               ))}
@@ -7692,7 +8247,7 @@ export function App() {
                           </span>
                         </div>
                         <div className="mt-1 h-3 overflow-hidden rounded-[2px] border border-[var(--border)] bg-[var(--surface2)]" role="meter" aria-label="Microphone record level" aria-valuenow={Math.round(pick.levelDbfs)} aria-valuemin={-60} aria-valuemax={0}>
-                          <div className="h-full transition-all" style={{ width: `${meterPct}%`, background: pick.levelDbfs > -3 ? "#b3352b" : pick.levelDbfs > -12 ? "#d97706" : "#2e7d4f" }} />
+                          <div className="h-full transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out" style={{ width: `${meterPct}%`, background: pick.levelDbfs > -3 ? "#b3352b" : pick.levelDbfs > -12 ? "#d97706" : "#2e7d4f" }} />
                         </div>
                         <div className="flex justify-between font-mono text-[10.5px] text-[var(--dim)]"><span>−60</span><span>−18 target</span><span>0 clip</span></div>
                         <p className="mt-2 leading-snug">
@@ -7877,14 +8432,14 @@ export function App() {
                   <section className="relative overflow-hidden rounded-[3px] border border-[#453a26] bg-[#171310] p-3.5 text-[#fff7e8]">
                     <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#f5b95e]">Next Level · Future Scope demo</div>
                     <div className="mt-2.5 grid grid-cols-3 gap-2">
-                      <StatCounter dark value={lightingScore} label="Lighting" sub="/ 100" />
-                      <StatCounter dark value={echoScore} label="Echo" sub="/ 100" />
-                      <StatCounter dark value={anglesCovered} label="Angles" sub={`of ${cameras.length} cams`} />
+                      <StatCounterMemo dark value={lightingScore} label="Lighting" sub="/ 100" />
+                      <StatCounterMemo dark value={echoScore} label="Echo" sub="/ 100" />
+                      <StatCounterMemo dark value={anglesCovered} label="Angles" sub={`of ${cameras.length} cams`} />
                     </div>
                     <div className="mt-3 flex flex-wrap gap-1.5">
                       <button type="button" aria-label="Present to class from Studio tab"
                         className="flex items-center gap-1.5 rounded-[3px] px-4 py-2 text-[12.5px] font-bold text-[#fff7e8] bg-[#96450a] hover:bg-[#7e3a08]"
-                        onClick={openPresentation}><Icon name="present" size={15} /> Present</button>
+                        onClick={openPresentation}><IconMemo name="present" size={15} /> Present</button>
                       <button type="button" className="rounded-[3px] border border-[#f5b95e]/50 px-4 py-2 text-[12.5px] font-bold text-[#eec27a] hover:bg-[#2e2617]"
                         onClick={() => setModal("wow")}>3D · AI · Moves</button>
                       <button type="button" className="rounded-[3px] border border-[#f5b95e]/50 px-4 py-2 text-[12.5px] font-bold text-[#eec27a] hover:bg-[#2e2617]"
@@ -7898,7 +8453,7 @@ export function App() {
                       {([["portrait", "Portrait"], ["podcast", "Podcast"], ["product", "Product"]] as const).map(([goal, label]) => (
                         <button key={goal} type="button" disabled={aiBusy || !canEdit}
                           aria-label={`Apply AI lighting for ${label.toLowerCase()}`}
-                          className={`rounded-[3px] px-3.5 py-1.5 text-[12.5px] font-bold ring-1 transition-all disabled:opacity-45 ${aiGoal === goal && aiNote
+                          className={`rounded-[3px] px-3.5 py-1.5 text-[12.5px] font-bold ring-1 transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out disabled:opacity-45 ${aiGoal === goal && aiNote
                             ? "text-[var(--on-accent)] ring-transparent bg-[#96450a]"
                             : "bg-[var(--accent-soft)] text-[var(--accent)] ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] hover:bg-[#fbe3ba]"}`}
                           onClick={() => applyAiLighting(goal)}>{aiBusy && aiGoal === goal ? "Lighting…" : `${label}`}</button>
@@ -7906,8 +8461,8 @@ export function App() {
                     </div>
                     {aiNote && <p className="ss-pop mt-2.5 rounded-[4px] bg-[var(--accent-soft)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[#7c4a12] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)]">{aiNote}</p>}
                     <div className="mt-3">
-                      <BeforeAfter cam={vfCam ? (renderedItems.find((i) => i.id === vfCam.id) ?? vfCam) : null}
-                        items={renderedItems} scene={scene} exposure={vfCam ? exposureStops(vfCam) : undefined} />
+                      <BeforeAfterMemo cam={vfCam ? (renderedItems.find((i) => i.id === vfCam.id) ?? vfCam) : null}
+                        items={renderedItems} scene={scene} exposure={vfCam ? exposureStops(vfCam) : undefined} movingIds={movingIds} />
                       <p className="mt-1 text-[12px] text-[var(--dim)]">Before / after — drag the slider. Same camera, lights off vs your design.</p>
                     </div>
                   </section>
@@ -7917,7 +8472,7 @@ export function App() {
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {["Rembrandt", "Butterfly", "Loop", "Split", "Three-Point"].map((preset) => (
                         <button key={preset} type="button"
-                          className="rounded-[3px] bg-[var(--accent-soft)] px-3.5 py-1.5 text-[12.5px] font-bold text-[var(--accent)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] transition-all hover:bg-[#fbe3ba]"
+                          className="rounded-[3px] bg-[var(--accent-soft)] px-3.5 py-1.5 text-[12.5px] font-bold text-[var(--accent)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out hover:bg-[#fbe3ba]"
                           onClick={() => applyLightPreset(preset)}>{preset}</button>
                       ))}
                     </div>
@@ -8075,7 +8630,7 @@ export function App() {
               <button key={kind} type="button" disabled={!canEdit}
                 aria-label={`Apply ${label.toLowerCase()} camera movement preset and play`}
                 title={`${label} — one-click camera move, plays live (Future Scope demo)`}
-                className="rounded-[3px] bg-[var(--accent-soft)] px-3 py-1.5 text-[12px] font-bold text-[var(--accent)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] transition-all hover:bg-[#fbe3ba] disabled:opacity-40"
+                className="rounded-[3px] bg-[var(--accent-soft)] px-3 py-1.5 text-[12px] font-bold text-[var(--accent)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out hover:bg-[#fbe3ba] disabled:opacity-40"
                 onClick={() => applyMovePreset(kind)}>{label}</button>
             ))}
           </span>
@@ -8123,11 +8678,11 @@ export function App() {
       <nav className="grid grid-cols-4 border-t border-[var(--border)] bg-[var(--surface)] px-2 pb-safe pt-1.5 lg:hidden" aria-label="Panels">
         {([["plan", "plan", "Plan"], ["library", "plus", "Add"], ["frame", "frame", "Frame"], ["details", "details", "Details"]] as [MobilePanel, string, string][]).map(([p, icon, label]) => (
           <button key={p} type="button" aria-pressed={mobilePanel === p}
-            className={`relative flex flex-col items-center gap-0.5 rounded-[4px] py-2 text-[12px] font-bold transition-all ${mobilePanel === p
+            className={`relative flex flex-col items-center gap-0.5 rounded-[4px] py-2 text-[12px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${mobilePanel === p
               ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-[var(--dim)]"}`}
             onClick={() => setMobilePanel(p)}>
             {mobilePanel === p && <span aria-hidden className="absolute -top-1.5 h-[3px] w-8 rounded-[3px] bg-[var(--accent-bright)]" />}
-            <Icon name={icon} size={21} strokeWidth={mobilePanel === p ? 2.1 : 1.7} />
+            <IconMemo name={icon} size={21} strokeWidth={mobilePanel === p ? 2.1 : 1.7} />
             {label}
           </button>
         ))}
@@ -8136,7 +8691,7 @@ export function App() {
       </>)}
       {/* modals */}
       {modal && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#241a0c]/50 p-3 sm:items-center"
+        <div className="ss-backdrop fixed inset-0 z-50 flex items-end justify-center bg-[#241a0c]/50 p-3 sm:items-center"
           role="dialog" aria-modal="true" aria-label={modal}
           onClick={(e) => { if (e.target === e.currentTarget) setModal(null); }}>
           <div className={`ss-rise max-h-[88vh] w-full overflow-y-auto overscroll-contain rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[7px_7px_0_rgba(29,25,18,0.14)] sm:p-7 ${modal === "project" || modal === "wow" || modal === "report" ? "max-w-5xl" : modal === "storyboard" || modal === "compare" || modal === "recipes" ? "max-w-3xl" : "max-w-xl"}`}>
@@ -8264,7 +8819,7 @@ export function App() {
                     const subs = cast.filter((c) => inFrame(cam, c));
                     return (
                       <figure key={s.id} className="overflow-hidden rounded-[4px] border border-[var(--border)] bg-[var(--surface)]">
-                        <Viewfinder cam={cam} items={renderedItems} scene={scene} dof={dof} guides={false} grain={grain} exposure={exposureStops(cam)} />
+                        <ViewfinderMemo cam={cam} items={renderedItems} scene={scene} dof={dof} guides={false} grain={grain} exposure={exposureStops(cam)} />
                         <figcaption className="bg-[var(--surface)] px-3.5 py-3 text-[12.5px]">
                           <span className="font-display text-[15px] tracking-[0.03em]">{s.name}</span>
                           <div className="mt-1.5 space-y-1.5">
@@ -8333,7 +8888,7 @@ export function App() {
                           <div key={label} className="flex items-center gap-3">
                             <span className="w-36 shrink-0 text-[12px] font-semibold">{label}</span>
                             <span className="h-5 min-w-0 flex-1 bg-[var(--surface)] ring-1 ring-[var(--border)]">
-                              <span className="block h-full transition-all duration-300" style={{ width: `${Math.max(1.5, (val / maxBar) * 100)}%`, background: color }} />
+                              <span className="block h-full transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out duration-300" style={{ width: `${Math.max(1.5, (val / maxBar) * 100)}%`, background: color }} />
                             </span>
                             <span className="w-28 shrink-0 text-right font-mono text-[12px] font-semibold">{fmtINR(val)}</span>
                           </div>
@@ -8750,15 +9305,15 @@ export function App() {
                     </div>
                     <button type="button" aria-label="Present to class from Next Level Studio"
                       className=" flex items-center gap-2 rounded-[3px] px-6 py-3 text-[14px] font-bold text-[#fff7e8] bg-[#96450a] hover:bg-[#7e3a08]"
-                      onClick={openPresentation}><Icon name="present" size={17} /> Present to Class</button>
+                      onClick={openPresentation}><IconMemo name="present" size={17} /> Present to Class</button>
                   </div>
                   <div className="relative mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-                    <StatCounter dark value={anglesCovered} label="Angles on cast" sub={`of ${cameras.length} cameras`} />
-                    <StatCounter dark value={lightingScore} label="Lighting score" sub="of 100" />
-                    <StatCounter dark value={echoScore} label="Echo score" sub={`RT60 ${acoustics.rt60.toFixed(2)}s`} />
-                    <StatCounter dark value={shotCount} label="Shots planned" />
-                    <StatCounter dark value={budgetUsed} label="Gear cost" format={(n) => fmtINR(Math.round(n))} sub={`${budgetPct}% of budget`} />
-                    <StatCounter dark value={items.length} label="Objects" sub="on the plan" />
+                    <StatCounterMemo dark value={anglesCovered} label="Angles on cast" sub={`of ${cameras.length} cameras`} />
+                    <StatCounterMemo dark value={lightingScore} label="Lighting score" sub="of 100" />
+                    <StatCounterMemo dark value={echoScore} label="Echo score" sub={`RT60 ${acoustics.rt60.toFixed(2)}s`} />
+                    <StatCounterMemo dark value={shotCount} label="Shots planned" />
+                    <StatCounterMemo dark value={budgetUsed} label="Gear cost" format={(n) => fmtINR(Math.round(n))} sub={`${budgetPct}% of budget`} />
+                    <StatCounterMemo dark value={items.length} label="Objects" sub="on the plan" />
                   </div>
                 </div>
 
@@ -8772,14 +9327,14 @@ export function App() {
                     {([["dolly", "Dolly-in"], ["pan", "Pan sweep"], ["orbit", "Orbit arc"], ["walk", "Actor walk + track"]] as const).map(([kind, label]) => (
                       <button key={kind} type="button" disabled={!canEdit}
                         aria-label={`Apply ${label.replace("", "").toLowerCase()} movement and play`}
-                        className="rounded-[3px] bg-[var(--accent-soft)] px-4 py-2 text-[13px] font-bold text-[var(--accent)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] transition-all hover:bg-[#fbe3ba] disabled:opacity-40"
+                        className="rounded-[3px] bg-[var(--accent-soft)] px-4 py-2 text-[13px] font-bold text-[var(--accent)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out hover:bg-[#fbe3ba] disabled:opacity-40"
                         onClick={() => applyMovePreset(kind)}>{label}</button>
                     ))}
                   </div>
                   <div className="mt-3 overflow-hidden rounded-[4px] bg-black shadow-[7px_7px_0_rgba(29,25,18,0.18)] ring-1 ring-black/40">
-                    <Viewfinder cam={vfCam ? (renderedItems.find((i) => i.id === vfCam.id) ?? vfCam) : null}
+                    <ViewfinderMemo cam={vfCam ? (renderedItems.find((i) => i.id === vfCam.id) ?? vfCam) : null}
                       items={renderedItems} scene={scene} dof={dof} guides={guides} grain={grain}
-                      exposure={vfCam ? exposureStops(vfCam) : undefined} />
+                      exposure={vfCam ? exposureStops(vfCam) : undefined} movingIds={movingIds} />
                   </div>
                   <div className="mt-2.5">
                     <RecBar playing={playing} time={time} length={scene.length} moveLabel={moveLabel}
@@ -8796,7 +9351,7 @@ export function App() {
                     Your floor plan, standing up in space. Drag to orbit the set — walls, furniture,
                     people, camera cones and light cones all in 3D.
                   </p>
-                  <Orbit3D items={renderedItems} scene={scene} autoSpin />
+                  <Orbit3DMemo items={renderedItems} scene={scene} autoSpin movingIds={movingIds} />
                 </section>
 
                 <section aria-label="AI lighting assistant and before after">
@@ -8809,7 +9364,7 @@ export function App() {
                     {([["portrait", "Portrait"], ["podcast", "Podcast"], ["product", "Product"]] as const).map(([goal, label]) => (
                       <button key={goal} type="button" disabled={aiBusy || !canEdit}
                         aria-label={`Apply AI lighting for ${goal} in Next Level Studio`}
-                        className={`rounded-[3px] px-4 py-2 text-[13px] font-bold ring-1 transition-all disabled:opacity-45 ${aiGoal === goal && aiNote
+                        className={`rounded-[3px] px-4 py-2 text-[13px] font-bold ring-1 transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out disabled:opacity-45 ${aiGoal === goal && aiNote
                           ? "text-[var(--on-accent)] ring-transparent bg-[#96450a]"
                           : "bg-[var(--accent-soft)] text-[var(--accent)] ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] hover:bg-[#fbe3ba]"}`}
                         onClick={() => applyAiLighting(goal)}>{aiBusy && aiGoal === goal ? "Lighting…" : label}</button>
@@ -8817,8 +9372,8 @@ export function App() {
                   </div>
                   {aiNote && <p className="ss-pop mt-2.5 rounded-[4px] bg-[var(--accent-soft)] px-4 py-3 text-[13px] leading-relaxed text-[#7c4a12] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)]">{aiNote}</p>}
                   <div className="mt-3">
-                    <BeforeAfter cam={vfCam ? (renderedItems.find((i) => i.id === vfCam.id) ?? vfCam) : null}
-                      items={renderedItems} scene={scene} exposure={vfCam ? exposureStops(vfCam) : undefined} />
+                    <BeforeAfterMemo cam={vfCam ? (renderedItems.find((i) => i.id === vfCam.id) ?? vfCam) : null}
+                      items={renderedItems} scene={scene} exposure={vfCam ? exposureStops(vfCam) : undefined} movingIds={movingIds} />
                   </div>
                 </section>
 
@@ -9000,7 +9555,7 @@ export function App() {
                     plan and frame, and FR-01–FR-05 traceability. Download it for the professor,
                     or read the print view below.</p>
                   <button type="button" className={btnActive} onClick={downloadReportPDF}>
-                    <span className="flex items-center gap-2"><Icon name="download" size={15} /> Download report PDF</span>
+                    <span className="flex items-center gap-2"><IconMemo name="download" size={15} /> Download report PDF</span>
                   </button>
                 </div>
                 <div className="mt-5 border border-[var(--border-strong)] bg-[#fffdf4] p-5 text-[#1d1912] shadow-[7px_7px_0_rgba(29,25,18,0.12)] sm:p-7">
@@ -9014,24 +9569,24 @@ export function App() {
                     <figure>
                       <span className="ss-filmstrip block" aria-hidden />
                       <span className="block aspect-[16/10] overflow-hidden border-x border-[var(--border)]">
-                        <MiniPlan doc={doc} /></span>
+                        <MiniPlanMemo doc={doc} /></span>
                       <span className="ss-filmstrip block" aria-hidden />
                       <figcaption className="pt-2 font-mono text-[11px] text-[#6e6350]">
                         Fig. 1 — Floor plan: {items.length} objects, room {ftToM(scene.roomL).toFixed(1)} × {ftToM(scene.roomW).toFixed(1)} m</figcaption>
                     </figure>
                     <figure>
                       <span className="block aspect-[16/10] overflow-hidden border border-[var(--border)] bg-[#171310]">
-                        <Viewfinder cam={vfCam} items={renderedItems} scene={scene} dof={dof} guides={guides}
+                        <ViewfinderMemo cam={vfCam} items={renderedItems} scene={scene} dof={dof} guides={guides}
                           exposure={vfCam ? exposureStops(vfCam) : undefined} grain={false} /></span>
                       <figcaption className="pt-2 font-mono text-[11px] text-[#6e6350]">
                         Fig. 2 — {vfCam ? `${vfCam.label}: ${bodyById(vfCam.bodyId).name} + ${lensById(vfCam.lensId).name} @ ${vfCam.focal}mm, FOV ${fovDeg(vfCam).toFixed(1)}°` : "Add a camera to render its frame"}</figcaption>
                     </figure>
                   </div>
                   <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
-                    <StatCounter value={anglesCovered} label="Angles on cast" sub={`of ${cameras.length} cameras`} />
-                    <StatCounter value={lightingScore} label="Lighting score" sub="of 100" />
-                    <StatCounter value={echoScore} label="Echo score" sub={`RT60 ${acoustics.rt60.toFixed(2)}s`} />
-                    <StatCounter value={budgetPct} label="Budget used" format={(n) => `${Math.round(n)}%`} sub={fmtINR(budgetUsed)} />
+                    <StatCounterMemo value={anglesCovered} label="Angles on cast" sub={`of ${cameras.length} cameras`} />
+                    <StatCounterMemo value={lightingScore} label="Lighting score" sub="of 100" />
+                    <StatCounterMemo value={echoScore} label="Echo score" sub={`RT60 ${acoustics.rt60.toFixed(2)}s`} />
+                    <StatCounterMemo value={budgetPct} label="Budget used" format={(n) => `${Math.round(n)}%`} sub={fmtINR(budgetUsed)} />
                   </div>
                   <h4 className="font-display mt-7 text-[20px] font-semibold">The point of the project</h4>
                   <p className="mt-1.5 leading-relaxed text-[#4a4234]">
@@ -9141,12 +9696,12 @@ export function App() {
 
       {/* ===== Global search palette (Ctrl/⌘+K) ===== */}
       {searchOpen && (
-        <div className="fixed inset-0 z-[70] flex items-start justify-center bg-[#241a0c]/55 p-3 pt-[8vh] sm:p-6 sm:pt-[10vh]"
+        <div className="ss-backdrop fixed inset-0 z-[70] flex items-start justify-center bg-[#241a0c]/55 p-3 pt-[8vh] sm:p-6 sm:pt-[10vh]"
           role="dialog" aria-modal="true" aria-label="Search StudioSim"
           onClick={(e) => { if (e.target === e.currentTarget) setSearchOpen(false); }}>
           <div className="ss-rise w-full max-w-2xl border border-[var(--ink)] bg-[var(--surface)] shadow-[8px_8px_0_rgba(29,25,18,0.25)]">
             <div className="flex items-center gap-3 border-b-2 border-[var(--ink)] px-4 py-3">
-              <span className="text-[var(--accent)]"><Icon name="search" size={20} /></span>
+              <span className="text-[var(--accent)]"><IconMemo name="search" size={20} /></span>
               <input aria-label="Search sets, templates, gear, camera bodies and lenses"
                 type="text" autoFocus value={searchQuery} placeholder="Search sets, templates, gear, Canon R5, 85mm…"
                 className="min-w-0 flex-1 !border-transparent !bg-transparent text-[16px] font-medium shadow-none focus:shadow-none"
@@ -9208,7 +9763,7 @@ export function App() {
         const planVisual = (
           <figure className="border border-[#57492e] bg-[#f3efe3] p-2 pb-0 shadow-[8px_8px_0_rgba(0,0,0,0.35)]">
             <span className="ss-filmstrip block" aria-hidden />
-            <div className="aspect-[16/10] overflow-hidden"><MiniPlan doc={{ ...doc, items: renderedItems }} /></div>
+            <div className="aspect-[16/10] overflow-hidden"><MiniPlanMemo doc={{ ...doc, items: renderedItems }} /></div>
             <span className="ss-filmstrip block" aria-hidden />
             <figcaption className="flex flex-wrap items-baseline gap-x-3 px-1.5 py-3 text-[#1d1912]">
               <span className="font-display text-[17px] font-semibold">{scene.name}</span>
@@ -9236,7 +9791,7 @@ export function App() {
                       ["eye", "Blind approval", "Client can't picture the set beforehand"], ["volume", "Podcast echo", "Room sound + angles guessed until record"]] as const).map(([icon, t, d]) => (
                       <div key={t} className="border-t border-[#453a26] py-3.5 pr-3">
                         <p className="flex items-center gap-2 text-[15px] font-bold text-[#fff7e8]">
-                          <span className="text-[#f5b95e]"><Icon name={icon} size={17} strokeWidth={1.5} /></span>{t}</p>
+                          <span className="text-[#f5b95e]"><IconMemo name={icon} size={17} strokeWidth={1.5} /></span>{t}</p>
                         <p className="mt-1 text-[12.5px] leading-relaxed text-[#cbbd9d]">{d}</p>
                       </div>
                     ))}
@@ -9254,7 +9809,7 @@ export function App() {
                     ["building", "Studio owner", "Reviewer", "“Does their layout fit my space?”", "Checks the plan against the real room"]] as const).map(([icon, who, role, q, gets], i) => (
                     <div key={who} className={`${card} ss-fade-up`} style={{ animationDelay: `${i * 120}ms` }}>
                       <p className="flex items-center gap-2.5 text-[#fff7e8]">
-                        <span className="text-[#f5b95e]"><Icon name={icon} size={20} strokeWidth={1.5} /></span>
+                        <span className="text-[#f5b95e]"><IconMemo name={icon} size={20} strokeWidth={1.5} /></span>
                         <span className="font-display text-[20px] font-semibold">{who}</span>
                         <span className="ml-auto rounded-[2px] border border-[#f5b95e]/50 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#eec27a]">{role}</span></p>
                       <p className="font-display mt-2.5 text-[16px] italic leading-relaxed text-[#eec27a]">{q}</p>
@@ -9335,7 +9890,7 @@ export function App() {
             case 7: /* FR-03 lighting */
               return (
                 <div>
-                  <BeforeAfter cam={vfRendered} items={renderedItems} scene={scene}
+                  <BeforeAfterMemo cam={vfRendered} items={renderedItems} scene={scene}
                     exposure={vfCam ? exposureStops(vfCam) : undefined} />
                   <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Lighting presets in presentation">
                     {["Rembrandt", "Butterfly", "Loop", "Split", "Three-Point"].map((preset) => (
@@ -9353,9 +9908,9 @@ export function App() {
               return (
                 <div>
                   <div className="overflow-hidden rounded-[4px] bg-black shadow-[8px_8px_0_rgba(0,0,0,0.4)] ring-1 ring-[#f5b95e]/40">
-                    <Viewfinder cam={vfRendered} items={renderedItems} scene={scene}
+                    <ViewfinderMemo cam={vfRendered} items={renderedItems} scene={scene}
                       dof={dof} guides={guides} grain={grain}
-                      exposure={vfCam ? exposureStops(vfCam) : undefined} />
+                      exposure={vfCam ? exposureStops(vfCam) : undefined} movingIds={movingIds} />
                   </div>
                   <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Focal length in presentation">
                     {[24, 35, 50, 85].map((f) => (
@@ -9386,8 +9941,8 @@ export function App() {
                       return (
                         <figure key={s.id} className="ss-fade-up overflow-hidden rounded-[4px] bg-black shadow-[6px_6px_0_rgba(0,0,0,0.35)] ring-1 ring-[#f5b95e]/35"
                           style={{ animationDelay: `${i * 130}ms` }}>
-                          <Viewfinder cam={cam} items={renderedItems} scene={scene}
-                            dof={dof} guides={false} grain={grain} exposure={exposureStops(cam)} />
+                          <ViewfinderMemo cam={cam} items={renderedItems} scene={scene}
+                            dof={dof} guides={false} grain={grain} exposure={exposureStops(cam)} movingIds={movingIds} />
                           <figcaption className="flex items-center gap-2 bg-[#2c2618] px-3.5 py-2.5 text-[12.5px] font-bold text-[#eec27a]">
                             <span className="truncate">{s.name}</span>
                             <span className="ml-auto shrink-0 font-mono text-[11.5px] text-[#cbbd9d]">{cam.focal}mm f/{cam.aperture}</span>
@@ -9505,7 +10060,7 @@ export function App() {
             case 14: /* Future scope demo */
               return (
                 <div>
-                  <Orbit3D items={renderedItems} scene={scene} autoSpin tall />
+                  <Orbit3DMemo items={renderedItems} scene={scene} autoSpin tall movingIds={movingIds} />
                   <div className="mt-3 flex flex-wrap gap-1.5">
                     {([["portrait", "AI Portrait"], ["podcast", "AI Podcast"], ["product", "AI Product"]] as const).map(([goal, label]) => (
                       <button key={goal} type="button" disabled={aiBusy || !canEdit}
@@ -9556,7 +10111,7 @@ export function App() {
                   <span className="text-[#fff7e8]">{pad2(presentStep + 1)}</span> / {pad2(PRESENT_STEPS)}</span>
                 <span className="hidden items-center gap-2 rounded-[3px] border border-[#57492e] px-3 py-2 font-mono text-[12px] text-[#eec27a] md:flex"
                   role="timer" aria-label={`Talk time ${Math.floor(presentSecs / 60)} minutes ${presentSecs % 60} seconds, ${slideSecs} seconds on this slide`}>
-                  <Icon name="clock" size={14} />
+                  <IconMemo name="clock" size={14} />
                   {pad2(Math.floor(presentSecs / 60))}:{pad2(presentSecs % 60)}
                   <span className="text-[#a8977a]">· slide {slideSecs}s</span>
                 </span>
@@ -9608,10 +10163,10 @@ export function App() {
                     </div>
                     {isFinale && (
                       <div className="mt-12 grid grid-cols-2 gap-x-8 gap-y-5 sm:grid-cols-4">
-                        <StatCounter dark value={anglesCovered} label="Angles on cast" sub={`of ${cameras.length} cameras`} />
-                        <StatCounter dark value={lightingScore} label="Lighting score" sub="of 100" />
-                        <StatCounter dark value={echoScore} label="Echo score" sub="of 100" />
-                        <StatCounter dark value={shotCount} label="Shots planned" />
+                        <StatCounterMemo dark value={anglesCovered} label="Angles on cast" sub={`of ${cameras.length} cameras`} />
+                        <StatCounterMemo dark value={lightingScore} label="Lighting score" sub="of 100" />
+                        <StatCounterMemo dark value={echoScore} label="Echo score" sub="of 100" />
+                        <StatCounterMemo dark value={shotCount} label="Shots planned" />
                       </div>
                     )}
                   </div>
@@ -9661,7 +10216,7 @@ export function App() {
                     aria-current={i === presentStep || undefined}
                     className="group flex h-6 items-center px-0.5"
                     onClick={() => setPresentStep(i)}>
-                    <span aria-hidden className={`block h-[3px] transition-all ${i === presentStep ? "w-9 bg-[#f5b95e]" : "w-4 bg-[#4a3d28] group-hover:bg-[#6b5836]"}`} />
+                    <span aria-hidden className={`block h-[3px] transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${i === presentStep ? "w-9 bg-[#f5b95e]" : "w-4 bg-[#4a3d28] group-hover:bg-[#6b5836]"}`} />
                   </button>
                 ))}
               </span>
