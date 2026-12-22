@@ -7,7 +7,6 @@ import { api } from "./api";
 const FIELDS = { saveScene:{name:{}}, resolveShareLink:{token:{}}, addReview:{author:{},text:{}}, addUser:{name:{},email:{},password:{}}, verifyUserPassword:{email:{},password:{}}, addCatalogItem:{name:{},widthFt:{},depthFt:{}}, authLogin:{email:{},password:{}}, authRegister:{name:{},email:{},password:{}} } as any;
 const SafeAreaTopScrim = (_: { backgroundColor?: string }) => null;
 
-
 /* ---- Login + roles (local-prototype auth) ----
    Accounts and sessions live in this Space's database; passwords are
    salted PBKDF2 and role checks run in the server actions. Demo accounts
@@ -6403,9 +6402,13 @@ export function App() {
   const [authError, setAuthError] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const postLoginRef = useRef<"home" | "editor">("home");
+  const postLoginRef = useRef<"home" | "editor">("editor");
+  const [authTransition, setAuthTransition] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<number | null>(null);
-  const [screen, setScreen] = useState<"home" | "editor" | "features" | "about" | "contact" | "faq" | "login">("home");
+  /* Login is the starting screen: a signed-out visit opens on the animated
+     login landing; a persisted session skips straight to Home. */
+  const [screen, setScreen] = useState<"home" | "editor" | "features" | "about" | "contact" | "faq" | "login">(
+    () => (readStoredSession() ? "home" : "login"));
   const [navOpen, setNavOpen] = useState(false);
   const [contact, setContact] = useState({ name: "", email: "", subject: "", message: "" });
   const [contactErrors, setContactErrors] = useState<Record<string, string>>({});
@@ -6657,6 +6660,10 @@ export function App() {
       applySession(r.session);
       setReviewAuthor(r.session.user.name);
       setScreen(land);
+      if (!prefersReducedMotion()) {
+        setAuthTransition(`Signed in as ${r.session.user.name} — ${ROLE_LABEL[r.session.user.role]}`);
+        window.setTimeout(() => setAuthTransition(null), 1200);
+      }
       flash(`Signed in as ${r.session.user.name} — ${ROLE_LABEL[r.session.user.role]}.`);
       return true;
     } catch (err) {
@@ -6682,6 +6689,10 @@ export function App() {
       applySession(r.session);
       setReviewAuthor(r.session.user.name);
       setScreen(screen === "editor" ? "editor" : postLoginRef.current);
+      if (!prefersReducedMotion()) {
+        setAuthTransition(`Welcome, ${r.session.user.name} — ${ROLE_LABEL[r.session.user.role]}`);
+        window.setTimeout(() => setAuthTransition(null), 1200);
+      }
       flash(r.message);
     } catch (err) { setAuthError(errText(err, "Could not create the account — try again.")); }
     finally { setAuthBusy(false); }
@@ -6690,8 +6701,9 @@ export function App() {
     const token = session?.token;
     applySession(null);
     setClientViewOnly(false); setActiveShareToken(null);
-    setScreen("home");
-    flash("Signed out. Browse freely — sign in (or one-tap a demo account) to open the Studio.");
+    postLoginRef.current = "editor";
+    setScreen("login");
+    flash("Signed out — sign in, one-tap a demo role, or browse as guest.");
     if (token) { try { await api.authLogout({ token }); } catch { /* already gone */ } }
   };
   const goLogin = (land: "home" | "editor" = "home") => {
@@ -6705,7 +6717,7 @@ export function App() {
     let live = true;
     api.authMe({ token: stored.token }).then((r) => {
       if (!live) return;
-      if (!r.user) { applySession(null); flash("Your session expired — please sign in again."); }
+      if (!r.user) { applySession(null); setScreen("login"); flash("Your session expired — please sign in again."); }
       else if (r.user.role !== stored.user.role || r.user.name !== stored.user.name)
         applySession({ ...stored, user: r.user });
     }).catch(() => { /* offline — keep the local session until expiry */ });
@@ -7978,7 +7990,7 @@ export function App() {
     ...FR_TRACE.map(([id, what, where]) => `${id}  ${what}  ->  ${where}`),
     "",
     "SECURITY (PROTOTYPE - HONEST SCOPE)",
-    "Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work.",
+    "Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions are isolated to sets created by demo accounts — never legacy or registered users' sets — and the demo Administrator cannot manage real users or the shared catalog, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work.",
     "Share codes are 128-bit random and revocable; stored passwords use",
     "salted PBKDF2 (prototype hashing). In viva call it a local-prototype",
     "login, not production security. Security checks so far are basic security",
@@ -8420,7 +8432,7 @@ export function App() {
     /* Guests browse everything except the Studio: the editor prompts
        login (with one-tap demo accounts) instead of silently editing. */
     if (pg === "editor" && !session) { goLogin("editor"); return; }
-    if (pg === "login") { goLogin("home"); return; }
+    if (pg === "login") { goLogin("editor"); return; }
     setScreen(pg);
   };
   const goTemplates = () => {
@@ -8451,7 +8463,7 @@ export function App() {
         onClick={() => void signOut()}>Sign out</button>
     </span>
   ) : (
-    <button type="button" aria-label="Login to StudioSim" onClick={() => goLogin(screen === "editor" ? "editor" : "home")}
+    <button type="button" aria-label="Login to StudioSim" onClick={() => goLogin("editor")}
       className="shrink-0 rounded-[3px] border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-2 text-[13px] font-bold text-[var(--accent)] hover:bg-[#fbe3ba] sm:px-4">
       Login</button>
   );
@@ -8807,7 +8819,7 @@ export function App() {
           {[["NFR-01 · Performance", "Drag response ≤100 ms with up to 50 objects on the plan."],
             ["NFR-02 · Usability", "A new user builds a basic set within 10 minutes — templates, search, collapsible panels."],
             ["NFR-03 · Reliability", "Autosave every 30 seconds with a browser recovery copy, restored if newer than the server copy."],
-            ["NFR-04 · Security (prototype)", "Share codes are 128-bit random and revocable; passwords use salted PBKDF2. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work. Checks so far are basic security testing of the client app, not a penetration test — an OWASP ZAP scan against a local preview is a future second opinion."]].map(([t, d]) => (
+            ["NFR-04 · Security (prototype)", "Share codes are 128-bit random and revocable; passwords use salted PBKDF2. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions are isolated to sets created by demo accounts — never legacy or registered users' sets — and the demo Administrator cannot manage real users or the shared catalog, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work. Checks so far are basic security testing of the client app, not a penetration test — an OWASP ZAP scan against a local preview is a future second opinion."]].map(([t, d]) => (
             <div key={t} className="border-t border-[var(--border)] pt-4">
               <h3 className="font-mono text-[12.5px] font-semibold text-[var(--accent)]">{t}</h3>
               <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--dim)]">{d}</p>
@@ -8850,7 +8862,7 @@ export function App() {
             ["Does my work save automatically?",
              "Yes. Autosave runs every 30 seconds (NFR-03) with a browser recovery copy, plus the server copy once you press Save. If a newer recovery copy exists when you reopen, StudioSim offers to restore it."],
             ["How do sharing and roles work?",
-             "The Owner creates, edits, deletes and shares. Share generates a hard-to-guess code for one set; a Reviewer opening it can view, comment and approve, but not edit. Revoking the code stops it opening immediately. The Administrator manages users and the gear catalog. Honestly scoped: Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work."],
+             "The Owner creates, edits, deletes and shares. Share generates a hard-to-guess code for one set; a Reviewer opening it can view, comment and approve, but not edit. Revoking the code stops it opening immediately. The Administrator manages users and the gear catalog. Honestly scoped: Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions are isolated to sets created by demo accounts — never legacy or registered users' sets — and the demo Administrator cannot manage real users or the shared catalog, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work."],
             ["What can I export?",
              "A clean camera Frame PNG (no editor markers), the floor plan as SVG or PNG, a call sheet PDF with date, location, crew, schedule and equipment (FR-05), a storyboard from each camera's real position, the shot list, an equipment and buy-vs-rent budget list, and the scene file itself."],
             ["How does Present to Class work?",
@@ -8964,134 +8976,353 @@ export function App() {
       </div>
     </>);
 
-  /* ---- Login page: sign in / create account + one-tap demo roles ---- */
-  const loginPage = infoShell("05", "Login",
-    <>Sign in to the <em className="text-[var(--accent)]">Studio.</em></>,
-    "Owner builds and shares the set, Reviewer views it read-only and approves, Administrator manages users and the gear catalog. Guests can browse Home, Templates, Features, About, Contact and the presentation — the Studio itself asks for a sign-in, with one-tap demo accounts so the class demo never gets stuck.",
-    <>
-      {screen === "editor" && !session && (
-        <p role="status" className="mt-8 border border-[var(--accent-bright)] bg-[var(--accent-soft)] px-5 py-4 text-[14px] font-medium text-[#7c4a12]">
-          The Studio needs a sign-in before editing. Your set “{scene.name}” is loaded and waiting —
-          sign in below, or continue as the demo Owner in one tap.
-        </p>
-      )}
-      {session && (
-        <div className="mt-8 flex flex-wrap items-center gap-3 border border-[var(--border-strong)] bg-[var(--surface)] px-5 py-4">
-          <p className="text-[14px]">Signed in as <strong>{session.user.name}</strong>
-            <span className="ml-2 rounded-[2px] bg-[var(--ink)] px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#f5b95e]">{ROLE_LABEL[session.user.role]}</span>
-            <span className="block text-[12.5px] text-[var(--dim)]">{session.user.email} · session until {new Date(session.expires_at).toLocaleDateString([], { day: "numeric", month: "short" })}</span></p>
-          <span className="ml-auto flex flex-wrap gap-2">
-            <button type="button" className={btnActive} onClick={() => setScreen("editor")}>Open the Studio</button>
-            <button type="button" className={btn} onClick={() => void signOut()}>Sign out</button>
-          </span>
-          <p className="w-full text-[12.5px] text-[var(--dim)]">Switch roles for the demo with the one-tap accounts below — signing in as another demo replaces this session.</p>
-        </div>
-      )}
-      <div className="mt-10 grid gap-10 lg:grid-cols-[1fr_420px] lg:gap-14">
-        <section aria-label="Demo accounts">
-          <h2 className="font-display border-t-2 border-[var(--ink)] pt-4 text-[27px] font-semibold">One-tap demo accounts</h2>
-          <p className="mt-2 max-w-lg text-[13.5px] leading-relaxed text-[var(--dim)]">
-            For the class demo: tap a role and you are in — the form fills itself. Every demo account
-            uses the password <code className="font-mono font-bold text-[var(--text)]">{DEMO_PASSWORD}</code>.
-          </p>
-          <div className="mt-5 space-y-3">
-            {DEMO_ACCOUNTS.map((a) => (
-              <button key={a.role} type="button" disabled={authBusy}
-                aria-label={`Sign in as ${ROLE_LABEL[a.role]} demo — ${a.email}`}
-                className="card-lift block w-full border border-[var(--border-strong)] bg-[var(--surface)] px-5 py-4 text-left hover:border-[var(--ink)] disabled:opacity-50"
-                onClick={() => demoSignIn(a, "editor")}>
-                <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <span className="font-display text-[20px] font-semibold">{ROLE_LABEL[a.role]} demo</span>
-                  <span className="font-mono text-[12px] text-[var(--dim)]">{a.email} · {DEMO_PASSWORD}</span>
-                  <span aria-hidden className="ml-auto text-[13px] font-bold text-[var(--accent)]">Open Studio →</span>
+  /* ---- Login start screen: animated cinematic landing ----
+     Signed-out visits open here. Location plates crossfade behind the
+     headline (forest golden hour → neon city → room window → beach),
+     the aperture draws in, role cards stagger up. Escape hatches stay
+     visible: Browse as guest, one-tap demo roles, share-code entry. */
+  const loginScenes: { label: string; delay: string; art: ReactNode }[] = [
+    { label: "Forest — golden hour", delay: "0s", art: (
+      <svg viewBox="0 0 800 500" preserveAspectRatio="xMidYMid slice" aria-hidden>
+        <defs><linearGradient id="lg-forest-sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#8fb08a" /><stop offset="0.55" stopColor="#e8cf96" /><stop offset="1" stopColor="#f6dfae" />
+        </linearGradient></defs>
+        <rect width="800" height="500" fill="url(#lg-forest-sky)" />
+        <circle cx="585" cy="150" r="52" fill="#f9e7bb" opacity="0.95" />
+        <circle cx="585" cy="150" r="86" fill="#f9e7bb" opacity="0.28" />
+        <path d="M0 330 L120 215 L210 300 L330 190 L440 305 L555 225 L670 315 L800 235 L800 500 L0 500 Z" fill="#4d6b3a" opacity="0.75" />
+        {([40, 130, 235, 345, 470, 600, 705] as const).map((x, i) => (
+          <g key={x} fill={i % 2 ? "#2e4423" : "#243a1c"}>
+            <path d={`M${x} 500 L${x + 34} ${300 + (i % 3) * 26} L${x + 68} 500 Z`} />
+            <path d={`M${x + 10} 420 L${x + 34} ${268 + (i % 3) * 26} L${x + 58} 420 Z`} />
+          </g>
+        ))}
+        <rect y="392" width="800" height="26" fill="#f3ead0" opacity="0.32" />
+        <rect y="440" width="800" height="60" fill="#1f3018" />
+      </svg>) },
+    { label: "Night neon city", delay: "6s", art: (
+      <svg viewBox="0 0 800 500" preserveAspectRatio="xMidYMid slice" aria-hidden>
+        <defs><linearGradient id="lg-neon-sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#0b1026" /><stop offset="1" stopColor="#232c4e" />
+        </linearGradient></defs>
+        <rect width="800" height="500" fill="url(#lg-neon-sky)" />
+        <circle cx="690" cy="74" r="24" fill="#e8ecf6" opacity="0.9" />
+        {([[0, 150, 120], [105, 95, 95], [215, 180, 130], [360, 80, 105], [480, 165, 125], [620, 110, 95], [725, 190, 90]] as const).map(([x, y, w], i) => (
+          <g key={x}>
+            <rect x={x} y={y} width={w} height={500 - y} fill={i % 2 ? "#141a30" : "#101527"} />
+            {([0, 1, 2, 3] as const).map((r) => ([0, 1] as const).map((c) => (
+              <rect key={`${r}-${c}`} x={x + 14 + c * (w / 2)} y={y + 22 + r * 52} width="16" height="22"
+                fill={(i + r + c) % 3 === 0 ? "#f5b95e" : "#3d4a75"} opacity={(i + r + c) % 3 === 0 ? 0.95 : 0.55} />
+            )))}
+          </g>
+        ))}
+        <rect x="238" y="238" width="86" height="20" rx="3" fill="none" stroke="#e04a8a" strokeWidth="4" />
+        <rect x="500" y="212" width="74" height="18" rx="3" fill="none" stroke="#39c2d7" strokeWidth="4" />
+        <rect x="128" y="300" width="58" height="16" rx="3" fill="none" stroke="#f5b95e" strokeWidth="4" />
+        <rect y="452" width="800" height="48" fill="#0a0e1e" />
+        <rect x="238" y="458" width="86" height="7" fill="#e04a8a" opacity="0.4" />
+        <rect x="500" y="458" width="74" height="7" fill="#39c2d7" opacity="0.4" />
+        <rect x="128" y="458" width="58" height="6" fill="#f5b95e" opacity="0.4" />
+      </svg>) },
+    { label: "Room — window key", delay: "12s", art: (
+      <svg viewBox="0 0 800 500" preserveAspectRatio="xMidYMid slice" aria-hidden>
+        <defs><linearGradient id="lg-room-wall" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#6d5136" /><stop offset="1" stopColor="#3d2c1e" />
+        </linearGradient>
+        <linearGradient id="lg-room-win" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#cfe4ee" /><stop offset="1" stopColor="#f6e3bc" />
+        </linearGradient></defs>
+        <rect width="800" height="500" fill="url(#lg-room-wall)" />
+        <rect x="455" y="58" width="255" height="320" fill="url(#lg-room-win)" />
+        <rect x="455" y="58" width="255" height="320" fill="none" stroke="#241a10" strokeWidth="14" />
+        <path d="M582 58 L582 378 M455 218 L710 218" stroke="#241a10" strokeWidth="10" />
+        <path d="M455 378 L710 378 L800 500 L330 500 Z" fill="#f5d9a0" opacity="0.3" />
+        <path d="M470 70 L690 70 L800 500 L520 500 Z" fill="#f9e7bb" opacity="0.16" />
+        <circle cx="645" cy="128" r="30" fill="#fff3d4" opacity="0.95" />
+        <path d="M120 0 L120 92" stroke="#1d1409" strokeWidth="5" />
+        <path d="M88 128 L152 128 L134 92 L106 92 Z" fill="#1d1409" />
+        <circle cx="120" cy="140" r="11" fill="#f5b95e" />
+        <circle cx="120" cy="140" r="30" fill="#f5b95e" opacity="0.22" />
+        <path d="M205 500 L218 408 L262 408 L275 500 Z" fill="#241a10" />
+        {([0, 1, 2, 3, 4] as const).map((i) => (
+          <path key={i} d={`M240 412 Q${196 + i * 22} ${330 - (i % 3) * 34} ${188 + i * 27} ${292 - (i % 2) * 30}`}
+            fill="none" stroke="#3d5a34" strokeWidth="9" strokeLinecap="round" />
+        ))}
+        <rect y="452" width="800" height="48" fill="#2a1e12" />
+      </svg>) },
+    { label: "Beach — wide establishing", delay: "18s", art: (
+      <svg viewBox="0 0 800 500" preserveAspectRatio="xMidYMid slice" aria-hidden>
+        <defs><linearGradient id="lg-beach-sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#7ec3e8" /><stop offset="1" stopColor="#eaf4ee" />
+        </linearGradient>
+        <linearGradient id="lg-beach-sea" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#3e7ea6" /><stop offset="1" stopColor="#7fb6c9" />
+        </linearGradient></defs>
+        <rect width="800" height="500" fill="url(#lg-beach-sky)" />
+        <circle cx="150" cy="96" r="42" fill="#fdf0c4" />
+        <circle cx="150" cy="96" r="70" fill="#fdf0c4" opacity="0.3" />
+        <rect y="248" width="800" height="118" fill="url(#lg-beach-sea)" />
+        {([268, 300, 332] as const).map((y, i) => (
+          <path key={y} d={`M0 ${y} Q 100 ${y - 9} 200 ${y} T 400 ${y} T 600 ${y} T 800 ${y}`}
+            fill="none" stroke="#eaf4ee" strokeWidth="4" opacity={0.75 - i * 0.18} />
+        ))}
+        <path d="M0 366 Q 260 340 520 362 T 800 356 L800 500 L0 500 Z" fill="#d9c08e" />
+        <path d="M0 366 Q 260 340 520 362 T 800 356 L800 386 Q 520 392 260 374 T 0 392 Z" fill="#f2e8cf" opacity="0.8" />
+        <path d="M612 452 L640 356" stroke="#6d4a28" strokeWidth="8" strokeLinecap="round" />
+        <path d="M545 362 Q640 300 735 362 Q688 338 640 356 Q592 338 545 362 Z" fill="#b3352b" />
+        <path d="M120 470 Q128 396 108 348" fill="none" stroke="#5c4026" strokeWidth="11" strokeLinecap="round" />
+        {([0, 1, 2, 3] as const).map((i) => (
+          <path key={i} d={`M108 348 Q${52 + i * 38} ${300 - (i % 2) * 22} ${30 + i * 52} ${330 + (i % 3) * 14}`}
+            fill="none" stroke="#3d5a34" strokeWidth="9" strokeLinecap="round" />
+        ))}
+      </svg>) },
+  ];
+  const loginPage = (
+    <div key="login" className="ss-login relative flex min-h-0 flex-1 flex-col overflow-hidden text-[#f3efe3]">
+      {/* Crossfading location plates + shade + gel sweep + grain */}
+      <div aria-hidden className="absolute inset-0">
+        {loginScenes.map((sc) => (
+          <div key={sc.label} className="ss-login-scene" style={{ animationDelay: sc.delay }}>{sc.art}</div>
+        ))}
+        <div className="ss-login-shade" />
+        <div className="ss-login-cone" />
+        <div className="ss-login-grain" />
+      </div>
+      <div aria-hidden className="ss-login-filmstrip relative z-10" />
+      <div className="ss-page-scroll relative z-10 min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="mx-auto w-full max-w-6xl px-4 pb-10 pt-6 sm:px-6 lg:pt-10">
+          {/* Slate line */}
+          <div className="ss-login-rise flex flex-wrap items-center gap-x-4 gap-y-2" style={{ animationDelay: "80ms" }}>
+            <span className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-[#f5b95e]">
+              <span aria-hidden className="ss-rec inline-block h-2.5 w-2.5 rounded-full bg-[#e04a3a]" />
+              Scene 01 · Take 1
+            </span>
+            <span aria-hidden className="h-px min-w-8 flex-1 bg-[#f3efe3]/25" />
+            <span className="relative h-4 min-w-44 text-right font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#e9dfc6]/85">
+              {loginScenes.map((sc) => (
+                <span key={sc.label} className="ss-login-caption absolute inset-0" style={{ animationDelay: sc.delay }}>{sc.label}</span>
+              ))}
+            </span>
+          </div>
+
+          <div className="mt-6 grid items-start gap-8 lg:mt-9 lg:grid-cols-[1.08fr_420px] lg:gap-14">
+            {/* Headline + roles (below the form on phones) */}
+            <div className="order-2 lg:order-1">
+              <div className="ss-login-rise flex items-center gap-4" style={{ animationDelay: "160ms" }}>
+                <span aria-hidden className="grid h-16 w-16 shrink-0 place-items-center rounded-[3px] border border-[#f5b95e]/60 bg-[#171310]/70 text-[#f5b95e] sm:h-[76px] sm:w-[76px]">
+                  <svg className="ss-login-aperture" width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M14.5 3.6 9.8 12M20.6 8.2 12.6 12.4M19 17.4 12.2 13.4M9.5 20.4l4.7-8.4M3.4 15.8l8-4.2M5 6.6l6.8 4" />
+                  </svg>
                 </span>
-                <span className="mt-1 block text-[13px] leading-snug text-[var(--dim)]">{a.blurb}</span>
-              </button>
-            ))}
-          </div>
-          <button type="button" disabled={authBusy}
-            className="mt-4 text-[13.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] decoration-2 underline-offset-[6px] disabled:opacity-50"
-            onClick={() => demoSignIn(DEMO_ACCOUNTS[0]!, "editor")}>
-            Continue as demo Owner — no typing, straight into the Studio
-          </button>
-          <div className="mt-10 border-t border-[var(--border)] pt-5 text-[13px] leading-relaxed text-[var(--dim)]">
-            <p><strong className="text-[var(--text)]">What each role can do.</strong>{" "}
-              Owner — create, edit, delete, share and revoke sets; shot list, call sheet, budget and export.
-              Reviewer — open a shared set read-only (editor locked, banner shown), comment, approve or request changes; cannot edit, delete or share.
-              Administrator — everything an Owner can do, plus user management (roles, deactivate, delete) and the gear catalog.</p>
-            <p className="mt-3"><strong className="text-[var(--text)]">Honest scope.</strong>{" "}
-              This is local-prototype auth: accounts live in this Space's database, passwords are stored only as
-              salted PBKDF2 hashes, sessions are random tokens checked in the server actions, and the demo
-              credentials above are public by design, so demo sessions only reach demo/legacy sets — a registered user's sets stay out of demo reach. Production authentication (bcrypt/Argon2, email
-              verification, rate limiting) is future work — do not reuse a real password here.</p>
-          </div>
-        </section>
-        <section aria-label={authMode === "signin" ? "Sign in" : "Create account"}
-          className="h-fit border border-[var(--ink)] bg-[var(--surface)] p-6 shadow-[7px_7px_0_rgba(29,25,18,0.14)]">
-          <div className="flex rounded-[3px] border border-[var(--border)] bg-[var(--surface2)] p-1" role="tablist" aria-label="Sign in or create account">
-            {([["signin", "Sign in"], ["register", "Create account"]] as const).map(([m, label]) => (
-              <button key={m} type="button" role="tab" aria-selected={authMode === m}
-                className={`flex-1 rounded-[2px] px-3 py-2 text-[13.5px] font-bold ${authMode === m ? "bg-[var(--ink)] text-[#f3efe3]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
-                onClick={() => { setAuthMode(m); setAuthError(""); }}>{label}</button>
-            ))}
-          </div>
-          <form className="mt-5 space-y-4" onSubmit={(e) => { e.preventDefault(); void submitAuth(); }}>
-            {authMode === "register" && (
-              <label className="block text-[13px] font-bold">Name
-                <input {...FIELDS.authRegister.name} aria-label="Your name" autoComplete="name" placeholder="Your name"
-                  className="mt-1.5 w-full font-normal" value={authForm.name}
-                  onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} />
-              </label>
-            )}
-            <label className="block text-[13px] font-bold">Email
-              <input {...FIELDS.authLogin.email} aria-label="Email" type="email" autoComplete="email"
-                placeholder="you@example.com" className="mt-1.5 w-full font-normal" value={authForm.email}
-                onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
-            </label>
-            <label className="block text-[13px] font-bold">Password
-              <span className="mt-1.5 flex gap-2">
-                <input {...FIELDS.authLogin.password} aria-label="Password"
-                  type={showPassword ? "text" : "password"}
-                  autoComplete={authMode === "register" ? "new-password" : "current-password"}
-                  placeholder={authMode === "register" ? "At least 8 characters" : "Your password"}
-                  className="min-w-0 flex-1 font-normal" value={authForm.password}
-                  onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
-                <button type="button" className={btn} aria-pressed={showPassword}
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                  onClick={() => setShowPassword(!showPassword)}>{showPassword ? "Hide" : "Show"}</button>
-              </span>
-            </label>
-            {authMode === "register" && (
-              <fieldset>
-                <legend className="text-[13px] font-bold">Role</legend>
-                <div className="mt-1.5 grid grid-cols-2 gap-2">
-                  {([["owner", "Owner", "Build & share sets"], ["reviewer", "Reviewer", "View, comment, approve"]] as const).map(([r, label, hint]) => (
-                    <label key={r} className={`cursor-pointer border px-3.5 py-3 ${authForm.role === r ? "border-[var(--ink)] bg-[var(--accent-soft)]" : "border-[var(--border)] hover:border-[var(--border-strong)]"}`}>
-                      <span className="flex items-center gap-2 text-[14px] font-bold">
-                        <input type="radio" name="register-role" value={r} checked={authForm.role === r}
-                          aria-label={`Register as ${label}`}
-                          onChange={() => setAuthForm({ ...authForm, role: r })} />{label}</span>
-                      <span className="mt-0.5 block text-[12px] text-[var(--dim)]">{hint}</span>
-                    </label>
+                <p className="ss-kicker !text-[11px] leading-relaxed text-[#f5b95e]">
+                  StudioSim<br />
+                  <span className="text-[#e9dfc6]/80">Virtual cinema studio</span>
+                </p>
+              </div>
+              <h1 className="font-display mt-5 text-[42px] font-medium leading-[1.03] text-[#fff7e8] sm:text-[62px]">
+                {["Plan", "the", "scene"].map((w, i) => (
+                  <span key={w} className="ss-login-word mr-[0.24em]" style={{ animationDelay: `${280 + i * 110}ms` }}>{w}</span>
+                ))}
+                <br />
+                {["before", "you"].map((w, i) => (
+                  <span key={w} className="ss-login-word mr-[0.24em]" style={{ animationDelay: `${610 + i * 110}ms` }}>{w}</span>
+                ))}
+                <span className="ss-login-word text-[#f5b95e]" style={{ animationDelay: "830ms" }}><em>roll.</em></span>
+              </h1>
+              <p className="ss-login-rise mt-5 max-w-lg text-[15.5px] leading-relaxed text-[#e9dfc6]" style={{ animationDelay: "950ms" }}>
+                Sign in to block actors, cameras and motivated light in any location —
+                forest, neon city, a quiet room, the beach — and preview the exact frame
+                before anyone rigs a thing.
+              </p>
+
+              {screen === "editor" && !session && (
+                <p role="status" className="ss-login-rise mt-6 max-w-lg border border-[#f5b95e]/70 bg-[#171310]/80 px-5 py-4 text-[14px] font-medium text-[#f6dfae]" style={{ animationDelay: "1020ms" }}>
+                  The Studio needs a sign-in before editing. Your set “{scene.name}” is loaded and waiting —
+                  sign in, or continue as the demo Owner in one tap.
+                </p>
+              )}
+              {session && (
+                <div className="ss-login-rise mt-6 flex max-w-lg flex-wrap items-center gap-3 border border-[#f3efe3]/30 bg-[#171310]/80 px-5 py-4" style={{ animationDelay: "1020ms" }}>
+                  <p className="text-[14px]">Signed in as <strong>{session.user.name}</strong>
+                    <span className="ml-2 rounded-[2px] bg-[#f5b95e] px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#171310]">{ROLE_LABEL[session.user.role]}</span>
+                    <span className="block text-[12.5px] text-[#cbbd9d]">{session.user.email} · session until {new Date(session.expires_at).toLocaleDateString([], { day: "numeric", month: "short" })}</span></p>
+                  <span className="ml-auto flex flex-wrap gap-2">
+                    <button type="button" className="rounded-[3px] border border-[#f5b95e] bg-[#96450a] px-5 py-2 text-[13px] font-bold text-[#fff8ec] hover:bg-[#7e3a08]" onClick={() => setScreen("editor")}>Open the Studio</button>
+                    <button type="button" className="rounded-[3px] px-3 py-2 text-[13px] font-bold text-[#e9dfc6] underline decoration-[#f5b95e] underline-offset-4 hover:text-[#fff7e8]" onClick={() => void signOut()}>Sign out</button>
+                  </span>
+                  <p className="w-full text-[12.5px] text-[#cbbd9d]">Switch roles for the demo with the one-tap accounts below — signing in as another demo replaces this session.</p>
+                </div>
+              )}
+
+              {/* One-tap demo roles */}
+              <section aria-label="Demo accounts" className="mt-9 max-w-xl">
+                <h2 className="ss-login-rise font-display border-t-2 border-[#f5b95e]/80 pt-4 text-[26px] font-semibold text-[#fff7e8]" style={{ animationDelay: "1060ms" }}>
+                  One-tap demo accounts
+                </h2>
+                <p className="ss-login-rise mt-2 text-[13.5px] leading-relaxed text-[#e9dfc6]" style={{ animationDelay: "1120ms" }}>
+                  For the class demo: tap a role and you are in — the form fills itself. Every demo account
+                  uses the password <code className="font-mono font-bold text-[#f5b95e]">{DEMO_PASSWORD}</code>.
+                </p>
+                <div className="mt-5 space-y-3">
+                  {DEMO_ACCOUNTS.map((a, i) => (
+                    <button key={a.role} type="button" disabled={authBusy}
+                      aria-label={`Sign in as ${ROLE_LABEL[a.role]} demo — ${a.email}`}
+                      className="ss-login-role ss-login-card-in block w-full border border-[#f3efe3]/35 bg-[#171310]/78 px-5 py-4 text-left backdrop-blur-[2px] hover:border-[#f5b95e] hover:bg-[#221a10]/90 disabled:opacity-50"
+                      style={{ animationDelay: `${1180 + i * 130}ms` }}
+                      onClick={() => demoSignIn(a, "editor")}>
+                      <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                        <span aria-hidden className="font-mono text-[11px] font-bold text-[#f5b95e]">{String(i + 1).padStart(2, "0")}</span>
+                        <span className="font-display text-[20px] font-semibold text-[#fff7e8]">{ROLE_LABEL[a.role]} demo</span>
+                        <span className="font-mono text-[12px] text-[#cbbd9d]">{a.email} · {DEMO_PASSWORD}</span>
+                        <span aria-hidden className="ss-login-arrow ml-auto text-[13px] font-bold text-[#f5b95e]">Open Studio →</span>
+                      </span>
+                      <span className="mt-1 block text-[13px] leading-snug text-[#d8cbae]">{a.blurb}</span>
+                    </button>
                   ))}
                 </div>
-                <p className="mt-2 text-[12px] text-[var(--dim)]">Administrator accounts are created by an existing administrator (Admin demo → Admin panel), never self-registered.</p>
-              </fieldset>
-            )}
-            {authError && <p role="alert" className="border border-red-300 bg-red-50 px-4 py-3 text-[13px] font-semibold text-red-800">{authError}</p>}
-            <button type="submit" disabled={authBusy} className={`${btnActive} w-full py-3 text-[15px]`}>
-              {authBusy ? "Please wait…" : authMode === "signin" ? "Sign in" : "Create account & sign in"}
-            </button>
-            <p className="text-center text-[12.5px] text-[var(--dim)]">
-              {authMode === "signin" ? "New to StudioSim? " : "Already have an account? "}
-              <button type="button" className="font-bold text-[var(--accent)] underline underline-offset-4"
-                onClick={() => { setAuthMode(authMode === "signin" ? "register" : "signin"); setAuthError(""); }}>
-                {authMode === "signin" ? "Create an account" : "Sign in"}</button>
-            </p>
-          </form>
-        </section>
+                <button type="button" disabled={authBusy}
+                  className="ss-login-rise mt-4 text-[13.5px] font-bold text-[#f5b95e] underline decoration-[#f5b95e]/70 decoration-2 underline-offset-[6px] hover:text-[#fff7e8] disabled:opacity-50"
+                  style={{ animationDelay: "1580ms" }}
+                  onClick={() => demoSignIn(DEMO_ACCOUNTS[0]!, "editor")}>
+                  Continue as demo Owner — no typing, straight into the Studio
+                </button>
+              </section>
+
+              <div className="ss-login-rise mt-9 max-w-xl border-t border-[#f3efe3]/25 pt-5 text-[13px] leading-relaxed text-[#d8cbae]" style={{ animationDelay: "1660ms" }}>
+                <p><strong className="text-[#fff7e8]">What each role can do.</strong>{" "}
+                  Owner — create, edit, delete, share and revoke sets; shot list, call sheet, budget and export.
+                  Reviewer — open a shared set read-only (editor locked, banner shown), comment, approve or request changes; cannot edit, delete or share.
+                  Administrator — everything an Owner can do, plus user management (roles, deactivate, delete) and the gear catalog.</p>
+                <p className="mt-3"><strong className="text-[#fff7e8]">Honest scope.</strong>{" "}
+                  This is local-prototype auth: accounts live in this Space's database, passwords are stored only as
+                  salted PBKDF2 hashes, sessions are random tokens checked in the server actions, and the demo
+                  credentials above are public by design, so demo sessions are isolated to sets created by demo accounts — legacy and registered users' sets stay out of demo reach, and the demo Administrator cannot manage real users or the shared catalog. Production authentication (bcrypt/Argon2, email
+                  verification, rate limiting) is future work — do not reuse a real password here.</p>
+                <p className="mt-5 font-mono text-[11px] text-[#a8977a]">
+                  StudioSim · Dhyey V. Seta (ku2407u1042) · Software Engineering project, Karnavati University
+                </p>
+              </div>
+            </div>
+
+            {/* Sign-in card — first on phones */}
+            <div className="order-1 lg:order-2 lg:sticky lg:top-2">
+              <section aria-label={authMode === "signin" ? "Sign in" : "Create account"}
+                className="ss-login-card-in border border-[var(--ink)] bg-[var(--surface)] p-6 text-[var(--text)] shadow-[9px_9px_0_rgba(0,0,0,0.5)]"
+                style={{ animationDelay: "420ms" }}>
+                <p className="ss-kicker text-[var(--accent)]">{authMode === "signin" ? "Sign in to the Studio" : "Join StudioSim"}</p>
+                <div className="relative mt-4 flex rounded-[3px] border border-[var(--border)] bg-[var(--surface2)] p-1" role="tablist" aria-label="Sign in or create account">
+                  <span aria-hidden className="absolute bottom-1 top-1 w-[calc(50%-4px)] rounded-[2px] bg-[var(--ink)] transition-transform duration-300 ease-[cubic-bezier(0.2,0.9,0.25,1)]"
+                    style={{ transform: authMode === "register" ? "translateX(calc(100% + 4px))" : "translateX(0)" }} />
+                  {([["signin", "Sign in"], ["register", "Create account"]] as const).map(([m, label]) => (
+                    <button key={m} type="button" role="tab" aria-selected={authMode === m}
+                      className={`relative z-10 flex-1 rounded-[2px] px-3 py-2 text-[13.5px] font-bold transition-colors duration-300 ${authMode === m ? "text-[#f3efe3]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                      onClick={() => { setAuthMode(m); setAuthError(""); }}>{label}</button>
+                  ))}
+                </div>
+                <form className="mt-5" onSubmit={(e) => { e.preventDefault(); void submitAuth(); }}>
+                  <div key={authMode} className="ss-login-formswap space-y-4">
+                    {authMode === "register" && (
+                      <label className="block text-[13px] font-bold">Name
+                        <input {...FIELDS.authRegister.name} aria-label="Your name" autoComplete="name" placeholder="Your name"
+                          className="mt-1.5 w-full font-normal" value={authForm.name}
+                          onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} />
+                      </label>
+                    )}
+                    <label className="block text-[13px] font-bold">Email
+                      <input {...FIELDS.authLogin.email} aria-label="Email" type="email" autoComplete="email"
+                        placeholder="you@example.com" className="mt-1.5 w-full font-normal" value={authForm.email}
+                        onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
+                    </label>
+                    <label className="block text-[13px] font-bold">Password
+                      <span className="mt-1.5 flex gap-2">
+                        <input {...FIELDS.authLogin.password} aria-label="Password"
+                          type={showPassword ? "text" : "password"}
+                          autoComplete={authMode === "register" ? "new-password" : "current-password"}
+                          placeholder={authMode === "register" ? "At least 8 characters" : "Your password"}
+                          className="min-w-0 flex-1 font-normal" value={authForm.password}
+                          onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
+                        <button type="button" className={btn} aria-pressed={showPassword}
+                          aria-label={showPassword ? "Hide password" : "Show password"}
+                          onClick={() => setShowPassword(!showPassword)}>{showPassword ? "Hide" : "Show"}</button>
+                      </span>
+                    </label>
+                    {authMode === "register" && (
+                      <fieldset>
+                        <legend className="text-[13px] font-bold">Role</legend>
+                        <div className="mt-1.5 grid grid-cols-2 gap-2">
+                          {([["owner", "Owner", "Build & share sets"], ["reviewer", "Reviewer", "View, comment, approve"]] as const).map(([r, label, hint]) => (
+                            <label key={r} className={`cursor-pointer border px-3.5 py-3 transition-colors duration-200 ${authForm.role === r ? "border-[var(--ink)] bg-[var(--accent-soft)]" : "border-[var(--border)] hover:border-[var(--border-strong)]"}`}>
+                              <span className="flex items-center gap-2 text-[14px] font-bold">
+                                <input type="radio" name="register-role" value={r} checked={authForm.role === r}
+                                  aria-label={`Register as ${label}`}
+                                  onChange={() => setAuthForm({ ...authForm, role: r })} />{label}</span>
+                              <span className="mt-0.5 block text-[12px] text-[var(--dim)]">{hint}</span>
+                            </label>
+                          ))}
+                        </div>
+                        <p className="mt-2 text-[12px] text-[var(--dim)]">Administrator accounts are created by an existing administrator (Admin demo → Admin panel), never self-registered.</p>
+                      </fieldset>
+                    )}
+                  </div>
+                  {authError && (
+                    <p key={authError} role="alert" className="ss-login-shake mt-4 border border-red-300 bg-red-50 px-4 py-3 text-[13px] font-semibold text-red-800">{authError}</p>
+                  )}
+                  <button type="submit" disabled={authBusy} className={`${btnActive} mt-5 flex w-full items-center justify-center gap-2.5 py-3 text-[15px]`}>
+                    {authBusy && (
+                      <svg aria-hidden className="ss-login-spin" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                        <circle cx="12" cy="12" r="9" /><path d="M14.5 3.6 9.8 12M20.6 8.2 12.6 12.4M19 17.4 12.2 13.4M9.5 20.4l4.7-8.4M3.4 15.8l8-4.2M5 6.6l6.8 4" />
+                      </svg>
+                    )}
+                    {authBusy ? "Rolling…" : authMode === "signin" ? "Sign in — roll camera" : "Create account & sign in"}
+                  </button>
+                  <p className="mt-4 text-center text-[12.5px] text-[var(--dim)]">
+                    {authMode === "signin" ? "New to StudioSim? " : "Already have an account? "}
+                    <button type="button" className="font-bold text-[var(--accent)] underline underline-offset-4"
+                      onClick={() => { setAuthMode(authMode === "signin" ? "register" : "signin"); setAuthError(""); }}>
+                      {authMode === "signin" ? "Create an account" : "Sign in"}</button>
+                  </p>
+                </form>
+              </section>
+
+              {/* Escape hatches: guest browse + share code */}
+              <div className="ss-login-card-in mt-4 border border-[#f3efe3]/35 bg-[#171310]/78 p-5 backdrop-blur-[2px]" style={{ animationDelay: "560ms" }}>
+                <button type="button" aria-label="Browse as guest — home, templates and presentation"
+                  className="w-full rounded-[3px] border border-[#f5b95e] px-5 py-3 text-[14.5px] font-bold text-[#f5b95e] transition-colors duration-200 hover:bg-[#f5b95e] hover:text-[#171310]"
+                  onClick={() => { setNavOpen(false); setScreen("home"); }}>
+                  Browse as guest →
+                </button>
+                <p className="mt-2.5 text-center text-[12.5px] leading-snug text-[#d8cbae]">
+                  Home, templates, features and the class presentation — no account needed.
+                  The Studio itself asks for a sign-in.
+                </p>
+                <div className="mt-4 border-t border-[#f3efe3]/20 pt-4">
+                  <label className="block text-[12.5px] font-bold text-[#e9dfc6]">Have a share code?
+                    <span className="mt-2 flex gap-2">
+                      <input {...FIELDS.resolveShareLink.token} aria-label="Open with a share code"
+                        placeholder="Paste code — opens as Reviewer"
+                        className="min-w-0 flex-1 font-mono !border-[#f3efe3]/35 !bg-[#100d09] font-normal !text-[#fff7e8] placeholder:!text-[#a8977a]"
+                        value={shareCodeInput}
+                        onChange={(e) => setShareCodeInput(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter" && shareCodeInput.trim().length >= 8) resolveShareMut.mutate(); }} />
+                      <button type="button" aria-label="Open shared set with code"
+                        className="shrink-0 rounded-[3px] border border-[#f3efe3]/50 px-4 py-2 text-[13px] font-bold text-[#fff7e8] transition-colors duration-200 hover:border-[#f5b95e] hover:text-[#f5b95e] disabled:opacity-40"
+                        disabled={shareCodeInput.trim().length < 8 || resolveShareMut.isPending}
+                        onClick={() => resolveShareMut.mutate()}>
+                        {resolveShareMut.isPending ? "Opening…" : "Open"}
+                      </button>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
-    </>);
+      <div aria-hidden className="ss-login-filmstrip relative z-10" />
+      {notice && <div role="status" className="ss-pop pointer-events-none fixed bottom-8 left-1/2 z-50 max-w-[92vw] -translate-x-1/2 rounded-[3px] border border-[#f5b95e]/50 bg-[#171310] px-5 py-2.5 text-center text-[12.5px] font-semibold text-[#fff7e8] shadow-[6px_6px_0_rgba(29,25,18,0.25)]">{notice}</div>}
+    </div>
+  );
 
   const infoPage = screen === "about" ? aboutPage : screen === "features" ? featuresPage
     : screen === "contact" ? contactPage : screen === "faq" ? faqPage
@@ -9839,9 +10070,10 @@ export function App() {
                 <div className="relative mt-5 border border-dashed border-[var(--border-strong)] px-6 py-7">
                   <p className="font-display text-[19px] font-semibold">Your sets live behind a sign-in</p>
                   <p className="mt-1 max-w-md text-[13.5px] leading-relaxed text-[var(--dim)]">
-                    Browse templates freely as a guest. Sign in as the Owner demo (one tap) and every
-                    saved set — including the existing ones — is right here.</p>
-                  <button type="button" className={`${btnActive} mt-4`} onClick={() => goLogin("home")}>Login — demo accounts inside</button>
+                    Browse templates freely as a guest. Sign in (one-tap demo Owner included) to
+                    build and save sets — demo accounts are isolated to demo-created sets, so
+                    pre-login and registered users' sets stay private to their owners.</p>
+                  <button type="button" className={`${btnActive} mt-4`} onClick={() => goLogin("editor")}>Login — demo accounts inside</button>
                 </div>
               ) : role === "reviewer" ? (
                 <div className="relative mt-5 border border-dashed border-[var(--border-strong)] px-6 py-7">
@@ -12462,7 +12694,7 @@ export function App() {
                   Owner shares, Reviewer (client or studio owner) views, comments and approves —
                   only the owner edits in the workflow, and simultaneous editing is excluded in v1. Share codes are
                   128-bit random values (hard to guess) and can be revoked; a revoked code no longer
-                  opens the set. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work.
+                  opens the set. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions are isolated to sets created by demo accounts — never legacy or registered users' sets — and the demo Administrator cannot manage real users or the shared catalog, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work.
                 </p>
                 <div className="rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-4">
                   <div className="flex flex-wrap items-center gap-2">
@@ -12616,7 +12848,7 @@ export function App() {
                   </div>
                   <p className="mt-2"><strong>Roles.</strong> Owner — create, edit, delete, share, revoke. Reviewer (client / studio owner) —
                     view shared sets, comment, approve. Administrator — manage user accounts and the gear catalog.
-                    Only the Owner (and Administrator) edits; simultaneous editing is excluded from v1. Sign in from the Login page — demo accounts for all three roles are one tap. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work.</p>
+                    Only the Owner (and Administrator) edits; simultaneous editing is excluded from v1. Sign in from the Login page — demo accounts for all three roles are one tap. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions are isolated to sets created by demo accounts — never legacy or registered users' sets — and the demo Administrator cannot manage real users or the shared catalog, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work.</p>
                   <p className="mt-1 text-[var(--dim)]"><strong>Clarified ambiguities:</strong> the lighting preview is an approximate
                     estimate, not physically accurate; podcast angle suggestions add wide/close/over-shoulder cameras for the
                     placed speakers; lighting is flagged unbalanced past a 4:1 ratio.</p>
@@ -13200,7 +13432,7 @@ export function App() {
                 <p><strong className="text-[var(--text)]">3. Check the frame.</strong> The Viewfinder renders the selected camera’s shot — select a camera and pick its body and lens from the grouped dropdowns (bodies by brand, lenses by type, with search inside — Canon R5, Sony FX3, ARRI ALEXA Mini LF…); mount compatibility, crop factor and focal range drive the cone, frame and exposure. Checks flags crossed 180° lines, empty frames and mis-aimed lights.</p>
                 <p><strong className="text-[var(--text)]">4. Animate it.</strong> Select an actor or camera, press Set Key, scrub the timeline, move it, Set Key again — then Play to preview the move as an animatic.</p>
                 <p><strong className="text-[var(--text)]">5. Take it to set.</strong> Build the Shot List, preview the Storyboard, download the call sheet PDF, and export the floor plan as PNG, the shot list as CSV, or the whole scene as JSON. Autosave runs every 30 seconds; Save keeps named scenes for later.</p>
-                <p><strong className="text-[var(--text)]">Roles &amp; sharing.</strong> Owner edits and shares, Reviewer views/comments/approves read-only, Administrator manages users and the gear catalog. Sign in on the Login page — Owner, Reviewer and Admin demo accounts are one tap. Share codes are hard to guess and revocable. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions only reach demo/legacy sets, never a registered user's sets, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work. Room length/width run 2–30 m and height 2–6 m, and objects stay inside the room. See <strong className="text-[var(--text)]">Project</strong> for the Chapter 1 approach behind StudioSim.</p>
+                <p><strong className="text-[var(--text)]">Roles &amp; sharing.</strong> Owner edits and shares, Reviewer views/comments/approves read-only, Administrator manages users and the gear catalog. Sign in on the Login page — Owner, Reviewer and Admin demo accounts are one tap. Share codes are hard to guess and revocable. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions are isolated to sets created by demo accounts — never legacy or registered users' sets — and the demo Administrator cannot manage real users or the shared catalog, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work. Room length/width run 2–30 m and height 2–6 m, and objects stay inside the room. See <strong className="text-[var(--text)]">Project</strong> for the Chapter 1 approach behind StudioSim.</p>
                 <p><strong className="text-[var(--text)]">Next Level (Future Scope demo).</strong> Chapter 1 keeps 3D preview and AI lighting in future scope — the <strong className="text-[var(--text)]">Present</strong> button tours the whole product full-screen for a projector (problem → solution → FR-01–FR-05 demo → SDLC → future scope; ←/→ or Space to move, N for speaker notes, F fullscreen, Esc exit), and <strong className="text-[var(--text)]">Next Level Studio</strong> prototypes camera-movement playback (dolly/pan/orbit/actor-walk with REC timecode), a drag-to-orbit 3D preview, an AI lighting assistant for portrait/podcast/product, a before/after lighting slider, live stats and a storyboard poster PDF.</p>
                 <div>
                   <p className="ss-kicker text-[var(--accent)]">Keyboard shortcuts</p>
@@ -13775,6 +14007,19 @@ export function App() {
           </div>
         );
       })()}
+      {authTransition && (
+        <div aria-hidden className="ss-login-success pointer-events-none fixed inset-0 z-[90] flex flex-col">
+          <div className="ss-login-bar-top flex h-[16dvh] items-end bg-[#100d09] px-5 pb-3 sm:px-8">
+            <span className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-[#f5b95e]">StudioSim · rolling</span>
+          </div>
+          <div className="flex flex-1 items-center justify-center bg-[#171310]/55 px-6">
+            <p className="font-display text-center text-[26px] font-medium text-[#fff7e8] sm:text-[34px]">
+              {authTransition} <em className="text-[#f5b95e]">— action.</em>
+            </p>
+          </div>
+          <div className="ss-login-bar-bottom h-[16dvh] bg-[#100d09]" />
+        </div>
+      )}
     </div>
   );
 }

@@ -128,8 +128,11 @@ function withInternalName(data: string, name: string): string {
 
 /* ---- Local-prototype auth: seeded demo accounts, sessions, role checks ----
    Mirrors the hosted version's semantics in localStorage. Demo accounts are
-   public for the class demo; registered users' sets are account-scoped and
-   legacy pre-login sets belong to the demo Owner/Admin. */
+   public for the class demo and fully isolated: demo sessions only reach
+   demo-created sets — never legacy/pre-login or registered users' sets;
+   demo Administrator cannot manage real users or the shared catalog.
+   Registered Owners see only their own sets; a real Administrator sees
+   everything including legacy sets. */
 const DEMO_USERS: { name: string; email: string; role: Role }[] = [
   { name: "Demo Owner", email: "owner@studiosim.demo", role: "owner" },
   { name: "Demo Reviewer", email: "reviewer@studiosim.demo", role: "reviewer" },
@@ -175,12 +178,19 @@ async function requireRole(db: DB, authToken: string | undefined, roles: Role[])
       : "Your role cannot do that.");
   return user;
 }
-const canAccessScene = (user: User, scene: Scene) =>
-  scene.ownerUserId === user.id ||
-  (scene.ownerUserId == null && isDemo(user) && user.role !== "reviewer");
-function requireSceneAccess(user: User, scene: Scene | undefined): Scene {
+const canAccessScene = (db: DB, user: User, scene: Scene) => {
+  if (scene.ownerUserId === user.id) return true;
+  /* Legacy ownerless sets: real Administrator only — never a demo session. */
+  if (scene.ownerUserId == null) return user.role === "admin" && !isDemo(user);
+  if (user.role === "admin" && !isDemo(user)) return true;
+  /* Demo Administrator sees the demo dataset only (demo-owned sets). */
+  if (user.role === "admin" && isDemo(user))
+    return db.users.some((u) => u.id === scene.ownerUserId && isDemo(u));
+  return false;
+};
+function requireSceneAccess(db: DB, user: User, scene: Scene | undefined): Scene {
   if (!scene) throw new Error("That saved set no longer exists — save it as a new set instead.");
-  if (!canAccessScene(user, scene)) throw new Error("That set belongs to another account.");
+  if (!canAccessScene(db, user, scene)) throw new Error("That set belongs to another account — sign in as its owner (or open it with a share code as Reviewer).");
   return scene;
 }
 const shareSceneId = (db: DB, token?: string): number | null => {
@@ -208,6 +218,8 @@ export const api = {
     if (args.role !== "owner" && args.role !== "reviewer")
       return { ok: false, session: null, message: "Self-registration is for Owner or Reviewer; administrators are created by an administrator." };
     const db = load(); await ensureDemoUsers(db);
+    if (email.endsWith("@studiosim.demo"))
+      return { ok: false, session: null, message: "That email domain is reserved for the public demo accounts — use your own email." };
     if (db.users.some((u) => u.email === email))
       return { ok: false, session: null, message: "That email already has an account — sign in instead." };
     const user: User = { id: db.nextId++, name: args.name.trim(), email, role: args.role, active: true, passwordHash: await hashPassword(args.password) };
@@ -231,7 +243,7 @@ export const api = {
     const db = load();
     const user = await sessionUser(db, args.authToken);
     if (!user || user.role === "reviewer") return { scenes: [] };
-    return { scenes: db.scenes.filter((sc) => canAccessScene(user, sc))
+    return { scenes: db.scenes.filter((sc) => canAccessScene(db, user, sc))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .map(({ id, name, data, updated_at }) => ({ id, name, data, updated_at })) };
   },
@@ -241,10 +253,10 @@ export const api = {
     const data = withInternalName(args.data, args.name);
     /* A brand-new set may claim legacy name-only reviews/codes only when no
        other saved set already uses this name — never steal a namesake's. */
-    const claimLegacy = args.id == null &&
+    const claimLegacy = args.id == null && !isDemo(user) &&
       db.scenes.filter((s) => s.name === args.name).length === 0;
     let row = args.id != null ? db.scenes.find((s) => s.id === args.id) : undefined;
-    if (args.id != null) row = requireSceneAccess(user, row);
+    if (args.id != null) row = requireSceneAccess(db, user, row);
     if (row) {
       row.name = args.name; row.data = data; row.updated_at = now();
       /* Keep the display snapshot current after a rename; the ID link is
@@ -265,7 +277,7 @@ export const api = {
   async deleteScene(args: { id: number; authToken?: string }) {
     const db = load();
     const user = await requireRole(db, args.authToken, ["owner", "admin"]);
-    requireSceneAccess(user, db.scenes.find((s) => s.id === args.id));
+    requireSceneAccess(db, user, db.scenes.find((s) => s.id === args.id));
     db.scenes = db.scenes.filter((s) => s.id !== args.id); save(db);
     return { ok: true };
   },
@@ -295,14 +307,16 @@ export const api = {
   },
   async listUsers(args: { authToken?: string }) {
     const db = load(); await ensureDemoUsers(db);
-    await requireRole(db, args.authToken, ["admin"]);
-    return { users: db.users.map((u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, active: u.active !== false })) };
+    const me = await requireRole(db, args.authToken, ["admin"]);
+    const rows = isDemo(me) ? db.users.filter((u) => isDemo(u)) : db.users;
+    return { users: rows.map((u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, active: u.active !== false })) };
   },
   async addUser(args: { name: string; email: string; role: Role; password: string; authToken?: string }) {
     if (!args.name.trim() || !args.email.includes("@") || args.password.length < 8)
       throw new Error("Name, a valid email and a password of 8+ characters are needed.");
     const db = load(); await ensureDemoUsers(db);
-    await requireRole(db, args.authToken, ["admin"]);
+    const me = await requireRole(db, args.authToken, ["admin"]);
+    if (isDemo(me)) throw new Error("The public demo Administrator is isolated to demo accounts and cannot create real users — sign in as a real Administrator to add users.");
     const email = args.email.trim().toLowerCase();
     if (db.users.some((u) => u.email === email)) throw new Error("That email already has an account.");
     const row: User = { id: db.nextId++, name: args.name.trim(), email, role: args.role, active: true, passwordHash: await hashPassword(args.password) };
@@ -313,9 +327,9 @@ export const api = {
      hash; upgrades legacy unsalted hashes on success. */
   async verifyUserPassword(args: { email: string; password: string; authToken?: string }) {
     const db = load(); await ensureDemoUsers(db);
-    await requireRole(db, args.authToken, ["admin"]);
+    const me = await requireRole(db, args.authToken, ["admin"]);
     const user = db.users.find((u) => u.email === args.email.trim());
-    if (!user) return { ok: false, upgraded: false, message: "No managed user with that email." };
+    if (!user || (isDemo(me) && !isDemo(user))) return { ok: false, upgraded: false, message: "No managed user with that email." };
     const match = await checkPassword(args.password, user.passwordHash);
     if (!match) return { ok: false, upgraded: false, message: "Password does not match the stored hash." };
     if (match === "legacy") {
@@ -329,7 +343,7 @@ export const api = {
     const db = load(); await ensureDemoUsers(db);
     const me = await requireRole(db, args.authToken, ["admin"]);
     const u = db.users.find((x) => x.id === args.id);
-    if (!u) throw new Error("That user no longer exists.");
+    if (!u || (isDemo(me) && !isDemo(u))) throw new Error("That user no longer exists.");
     if (u.id === me.id && args.role !== "admin") throw new Error("You cannot demote yourself.");
     if (u.role === "admin" && args.role !== "admin" &&
         db.users.filter((x) => x.role === "admin" && x.active !== false).length <= 1)
@@ -341,7 +355,7 @@ export const api = {
     const db = load(); await ensureDemoUsers(db);
     const me = await requireRole(db, args.authToken, ["admin"]);
     const u = db.users.find((x) => x.id === args.id);
-    if (!u) throw new Error("That user no longer exists.");
+    if (!u || (isDemo(me) && !isDemo(u))) throw new Error("That user no longer exists.");
     if (u.id === me.id && !args.active) throw new Error("You cannot deactivate yourself.");
     if (!args.active && u.role === "admin" &&
         db.users.filter((x) => x.role === "admin" && x.active !== false).length <= 1)
@@ -355,7 +369,7 @@ export const api = {
     const db = load(); await ensureDemoUsers(db);
     const me = await requireRole(db, args.authToken, ["admin"]);
     const u = db.users.find((x) => x.id === args.id);
-    if (!u) throw new Error("That user no longer exists.");
+    if (!u || (isDemo(me) && !isDemo(u))) throw new Error("That user no longer exists.");
     if (u.id === me.id) throw new Error("You cannot delete yourself.");
     if (u.role === "admin" &&
         db.users.filter((x) => x.role === "admin" && x.active !== false).length <= 1)
@@ -372,7 +386,7 @@ export const api = {
        might not exist or might belong to a different set. */
     const found = args.sceneId != null ? db.scenes.find((s) => s.id === args.sceneId) : undefined;
     if (!found) throw new Error("Save this set first — share codes point at a saved set.");
-    const scene = requireSceneAccess(user, found);
+    const scene = requireSceneAccess(db, user, found);
     const bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
     const token = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
     const row: Share = { id: db.nextId++, sceneId: scene.id, sceneName: scene.name, token, revoked: false, created_at: now() };
@@ -393,7 +407,7 @@ export const api = {
     const user = await requireRole(db, args.authToken, ["owner", "admin"]);
     const s = db.shares.find((x) => x.id === args.id);
     if (!s) throw new Error("That share link no longer exists.");
-    if (s.sceneId != null) requireSceneAccess(user, db.scenes.find((x) => x.id === s.sceneId));
+    if (s.sceneId != null) requireSceneAccess(db, user, db.scenes.find((x) => x.id === s.sceneId));
     s.revoked = true; save(db);
     return { ok: true };
   },
@@ -416,14 +430,16 @@ export const api = {
   },
   async addCatalogItem(args: { name: string; kind: string; widthFt: number; depthFt: number; authToken?: string }) {
     const db = load();
-    await requireRole(db, args.authToken, ["admin"]);
+    const me = await requireRole(db, args.authToken, ["admin"]);
+    if (isDemo(me)) throw new Error("The public demo Administrator cannot change the shared gear catalog — sign in as a real Administrator.");
     const row: Catalog = { id: db.nextId++, name: args.name, kind: args.kind, widthFt: args.widthFt, depthFt: args.depthFt };
     db.catalog.push(row); save(db);
     return { id: row.id };
   },
   async deleteCatalogItem(args: { id: number; authToken?: string }) {
     const db = load();
-    await requireRole(db, args.authToken, ["admin"]);
+    const me = await requireRole(db, args.authToken, ["admin"]);
+    if (isDemo(me)) throw new Error("The public demo Administrator cannot change the shared gear catalog — sign in as a real Administrator.");
     db.catalog = db.catalog.filter((c) => c.id !== args.id); save(db);
     return { ok: true };
   },
