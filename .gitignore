@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Build output — dist/ is committed on purpose so the site can be run
+# offline without installing anything. Uncomment the next line if you
+# prefer to build it yourself with `npm run build`.
+# dist/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
+*.local
+
+# Environment
+.env
+.env.*
+!.env.example

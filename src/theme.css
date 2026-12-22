@@ -1,0 +1,249 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px; --text-xs--line-height: 16px;
+  --text-sm: 14px; --text-sm--line-height: 20px;
+  --text-base: 16px; --text-base--line-height: 24px;
+  --text-lg: 18px; --text-lg--line-height: 28px;
+  --text-xl: 20px; --text-xl--line-height: 28px;
+  --text-2xl: 24px; --text-2xl--line-height: 32px;
+}
+
+/* StudioSim visual system — editorial studio notebook.
+   Warm paper, ink, hairline rules, flat surfaces, one restrained amber.
+   Blue is reserved for camera / field-of-view semantics only.
+   No gradients, no glass, no soft shadows: borders and whitespace
+   do the work, with the odd hard offset shadow like a printed plate. */
+:root {
+  color-scheme: light;
+  --bg: #f3efe3;
+  --surface: #fbf8ee;
+  --surface2: #efe8d6;
+  --surface3: #e5dcc4;
+  --text: #1d1912;
+  --dim: #6e6350;
+  --faint: #9a8d72;
+  --border: #ddd1b6;
+  --border-strong: #b7a982;
+  --accent: #96450a;
+  --accent-bright: #bc5c0d;
+  --accent-soft: #f4e5cb;
+  --on-accent: #fff8ec;
+  --amber: #96450a;
+  --cam: #2f5aa8;
+  --coral: #b3352b;
+  --ink: #1d1912;
+  --ink-2: #2a2417;
+  --radius: 4px;
+  --shadow-sm: none;
+  --shadow-md: none;
+  --shadow-lg: 7px 7px 0 rgb(29 25 18 / 0.14);
+  --font-display: "Newsreader", "Iowan Old Style", Georgia, "Times New Roman", serif;
+  --font-ui: "Archivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-hand: "Caveat", "Segoe Print", cursive;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+html, body {
+  background: var(--bg);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.01em;
+}
+/* Paper grain over everything — the printed-page feel. */
+body::after {
+  content: ""; position: fixed; inset: 0; z-index: 95; pointer-events: none;
+  mix-blend-mode: multiply; opacity: 0.55;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
+}
+.font-display { font-family: var(--font-display); letter-spacing: -0.015em; font-optical-sizing: auto; }
+.font-mono, code { font-family: var(--font-mono); }
+.font-hand { font-family: var(--font-hand); letter-spacing: 0; }
+* { scrollbar-width: thin; scrollbar-color: #b7a982 transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #b7a982; border-radius: 2px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: #97865e; background-clip: content-box; }
+
+/* Editorial furniture */
+.ss-kicker {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.18em;
+}
+.ss-rule-double { border-top: 4px double var(--border-strong); }
+.ss-filmstrip {
+  height: 16px; background-color: var(--ink);
+  background-image: radial-gradient(circle at 8px 8px, var(--bg) 3px, transparent 3.6px);
+  background-size: 24px 16px; background-repeat: repeat-x;
+}
+.ss-tape {
+  position: absolute; width: 74px; height: 22px; pointer-events: none;
+  background:
+    repeating-linear-gradient(90deg, rgb(255 255 255 / 0.14) 0 3px, transparent 3px 6px),
+    rgb(232 213 158 / 0.72);
+  border-left: 1px dashed rgb(120 95 40 / 0.35);
+  border-right: 1px dashed rgb(120 95 40 / 0.35);
+}
+
+/* Range sliders — hairline track, square ink thumb */
+input[type="range"] {
+  -webkit-appearance: none; appearance: none;
+  height: 22px; background: transparent; cursor: pointer; accent-color: var(--accent);
+}
+input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: #cfc09c; }
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 14px; height: 14px; margin-top: -6px; border-radius: 2px;
+  background: var(--surface); border: 2px solid var(--ink);
+}
+input[type="range"]::-webkit-slider-thumb:hover { background: var(--accent-soft); }
+input[type="range"]::-moz-range-track { height: 2px; background: #cfc09c; }
+input[type="range"]::-moz-range-thumb {
+  width: 10px; height: 10px; border-radius: 2px;
+  background: var(--surface); border: 2px solid var(--ink);
+}
+input[type="range"]:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Flat fields with a visible hairline — ruled paper, not pills. */
+select, input[type="text"], input[type="number"], input[type="date"], input[type="password"], input[type="email"], textarea {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 3px;
+  color: var(--text); padding: 6px 10px; font-size: 13.5px; min-height: 2.5rem;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+select:hover, input[type="text"]:hover, input[type="number"]:hover, textarea:hover { border-color: var(--border-strong); }
+select:focus, input:focus, textarea:focus {
+  outline: none; border-color: var(--accent-bright);
+  box-shadow: 3px 3px 0 rgb(188 92 13 / 0.22);
+}
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.5rem; }
+}
+input[type="checkbox"] { width: 16px; height: 16px; flex: none; accent-color: var(--accent); border-radius: 2px; }
+button { transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, opacity 120ms ease; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ---- Laptop-first workspace (1024px+) ---- */
+@media (min-width: 1024px) {
+  .studio-main {
+    display: grid;
+    grid-template-columns: var(--left-col, 248px) var(--left-grip, 6px) minmax(0, 1fr) var(--right-grip, 6px) var(--right-col, 364px);
+    /* One row exactly as tall as the workspace: without this the implicit
+       auto row can grow to the tallest panel's full content height, leaving
+       the panels taller than the screen with nothing left to scroll. */
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .studio-main > [data-col] { min-width: 0; min-height: 0; }
+  .studio-main > [data-col="1"] { grid-column: 1; }
+  .studio-main > [data-col="2"] { grid-column: 2; }
+  .studio-main > [data-col="3"] { grid-column: 3; }
+  .studio-main > [data-col="4"] { grid-column: 4; }
+  .studio-main > [data-col="5"] { grid-column: 5; }
+  .studio-main > [data-open="false"] { display: none; }
+  .panel-resizer {
+    cursor: col-resize; touch-action: none; position: relative; z-index: 20;
+    background: transparent; transition: background 120ms ease;
+  }
+  .panel-resizer[hidden] { display: none !important; }
+  .panel-resizer::after {
+    content: ""; position: absolute; top: 50%; left: 50%; width: 2px; height: 44px;
+    transform: translate(-50%, -50%); background: transparent;
+    transition: background 120ms ease;
+  }
+  .panel-resizer:hover, .panel-resizer:active { background: rgb(188 92 13 / 0.10); }
+  .panel-resizer:hover::after, .panel-resizer:active::after { background: var(--accent-bright); }
+}
+@media (min-width: 1024px) and (pointer: fine) {
+  select, input[type="text"], input[type="number"], input[type="date"], input[type="password"], input[type="email"], textarea {
+    min-height: 2.1rem; padding: 4px 9px; font-size: 13px;
+  }
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.1rem; }
+  input[type="checkbox"] { width: 15px; height: 15px; }
+}
+
+/* Plan items + labels */
+.plan-item { cursor: move; }
+.plan-item:hover { filter: brightness(1.03); }
+.plan-label { pointer-events: none; }
+/* Inherited letter-spacing is an absolute length; in plan user units it
+   would crush label glyphs together. Reset inside all SVG. */
+svg text { letter-spacing: 0; }
+button:focus-visible, select:focus-visible, input:focus-visible, [role="separator"]:focus-visible {
+  outline: 2px solid var(--accent-bright); outline-offset: 1px;
+}
+
+/* Motion — small and functional: dropdown, modal, REC blink, slide change */
+@keyframes ss-pop { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@keyframes ss-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes ss-rec { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0.15; } }
+.ss-pop { animation: ss-pop 130ms ease-out; }
+.ss-rise { animation: ss-rise 200ms cubic-bezier(0.2, 0.9, 0.25, 1); }
+.ss-rec { animation: ss-rec 1.6s steps(1) infinite; }
+.card-lift { transition: border-color 130ms ease, background-color 130ms ease; }
+
+@keyframes ss-fade-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.ss-fade-up { animation: ss-fade-up 380ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
+@keyframes ss-panel-l { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: none; } }
+@keyframes ss-panel-r { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
+.ss-panel-l { animation: ss-panel-l 240ms cubic-bezier(0.2, 0.9, 0.25, 1); }
+.ss-panel-r { animation: ss-panel-r 240ms cubic-bezier(0.2, 0.9, 0.25, 1); }
+
+/* Dashboard: graph paper. Presentation: flat ink slide mount. */
+.ss-home-bg {
+  background:
+    linear-gradient(rgb(29 25 18 / 0.042) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(29 25 18 / 0.042) 1px, transparent 1px),
+    var(--bg);
+  background-size: 28px 28px, 28px 28px, auto;
+}
+.ss-present-bg {
+  background:
+    linear-gradient(rgb(255 247 232 / 0.032) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 247 232 / 0.032) 1px, transparent 1px),
+    #171310;
+  background-size: 36px 36px, 36px 36px, auto;
+}
+.ss-present-bg::before {
+  content: ""; position: absolute; inset: 10px; pointer-events: none;
+  border: 1px solid rgb(245 185 94 / 0.16);
+}
+.ss-kbd {
+  font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; line-height: 1;
+  padding: 3px 6px; border-radius: 3px; color: inherit;
+  border: 1px solid color-mix(in srgb, currentColor 38%, transparent);
+  box-shadow: 0 2px 0 color-mix(in srgb, currentColor 24%, transparent);
+}
+
+/* Presentation slide change + auto-play progress (flat, no shine) */
+@keyframes ss-slide-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+.ss-slide-in { animation: ss-slide-in 420ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
+@keyframes ss-caption-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.ss-caption-in { animation: ss-caption-in 480ms cubic-bezier(0.2, 0.9, 0.25, 1) 100ms both; }
+@keyframes ss-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.ss-progress { transform-origin: left center; animation: ss-progress 12s linear both; }
+
+/* ---- Improvements layer: rhythm, skeletons, hover detail ---- */
+::selection { background: #f0d9a8; color: var(--ink); }
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+.card-lift { transition: border-color 130ms ease, background-color 130ms ease, transform 130ms ease, box-shadow 130ms ease; }
+.card-lift:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 rgb(29 25 18 / 0.10); }
+@keyframes ss-skeleton-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+.ss-skeleton {
+  background:
+    linear-gradient(rgb(29 25 18 / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(29 25 18 / 0.05) 1px, transparent 1px),
+    var(--surface2);
+  background-size: 22px 22px, 22px 22px, auto;
+  animation: ss-skeleton-pulse 1.5s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-lift:hover { transform: none; }
+  .ss-skeleton { animation: none; }
+}
