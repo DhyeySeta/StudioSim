@@ -30,6 +30,8 @@ interface Item {
      Optional so older saved sets load unchanged. */
   gel?: string; lightMode?: "continuous" | "flash"; flashStops?: number;
   lightOff?: boolean; solo?: boolean;
+  /* Cinema lighting role + motivation note (light only, optional). */
+  role?: string; motivation?: string;
   /* Model pose library (cast only). "auto" = seated at furniture, else standing. */
   pose?: string;
 }
@@ -45,6 +47,16 @@ interface SceneSettings {
   environment?: string; todHour?: number;
   fog?: number; rain?: number; dust?: number;
   aspect?: string; lookId?: string;
+  /* Pro-editor parity: ambient/studio brightness %, auto face aim and
+     user-saved cinematic looks. Optional so older saves load unchanged. */
+  ambient?: number; autoFaceAim?: boolean; savedLooks?: SavedLook[];
+}
+/** A user-saved cinematic look: full light rig + atmosphere + clock. */
+interface SavedLook {
+  id: string; name: string; desc: string; tint: string;
+  fog: number; rain: number; dust: number;
+  todHour?: number; timeOfDay?: string;
+  states: LightSlotState[];
 }
 interface Shot { id: string; cameraId: string; name: string; notes: string; status: string }
 interface Key { t: number; x: number; y: number; rot: number }
@@ -58,6 +70,7 @@ interface LightSlotState {
   gearId?: string; modifier?: string; gel?: string;
   lightMode?: "continuous" | "flash"; flashStops?: number;
   lightOff?: boolean; solo?: boolean; price: number; rentPrice: number;
+  role?: string; motivation?: string;
 }
 interface LightingSlots {
   active: "A" | "B";
@@ -72,6 +85,7 @@ function captureLightStates(items: Item[]): LightSlotState[] {
     gearId: i.gearId, modifier: i.modifier, gel: i.gel,
     lightMode: i.lightMode, flashStops: i.flashStops,
     lightOff: i.lightOff, solo: i.solo, price: i.price, rentPrice: i.rentPrice,
+    role: i.role, motivation: i.motivation,
   }));
 }
 /** Apply a slot's setups onto the current items. Lights added since the
@@ -572,6 +586,11 @@ const MODIFIERS: Record<string, { label: string; mult: number; beam?: number; no
   negative: { label: "Negative fill", mult: 0.18, beam: 70, note: "Black solid eats bounce — deeper shadow side (estimate)" },
   diffusion: { label: "Diffusion frame (216/250)", mult: 0.5, beam: 100, note: "≈1 stop loss, wraps like a window (estimate)" },
   bounce: { label: "Bounce (ultrabounce / beadboard)", mult: 0.3, beam: 110, note: "Returned key, soft and motivated (estimate)" },
+  beauty: { label: "Beauty dish", mult: 0.55, beam: 70, note: "Crisp wrap with a defined shadow edge (estimate)" },
+  stripbox: { label: "Stripbox", mult: 0.4, beam: 60, note: "Narrow soft source — edge/rim control (estimate)" },
+  octabox: { label: "Octabox", mult: 0.32, beam: 95, note: "Round catchlight, very soft key (estimate)" },
+  umbrella: { label: "Umbrella", mult: 0.45, beam: 110, note: "Broad soft spread, some spill (estimate)" },
+  snoot: { label: "Snoot", mult: 0.18, beam: 18, note: "Tight spot pool, hard falloff (estimate)" },
 };
 /* ---- Lighting Lab: colour gels --------------------------------------
    CTO/CTB correction gels shift colour temperature by their published
@@ -630,6 +649,55 @@ function lightPowerLabel(light: Item): string {
     ? `flash ${flashLabel(light.flashStops ?? 2)}`
     : `${light.intensity}%`;
 }
+/* Cinema light roles — what the source is doing in the scene, and why
+   it exists (motivation). Inferred from label/gear until set explicitly. */
+const LIGHT_ROLES = [
+  ["key", "Key"], ["fill", "Fill"], ["rim", "Rim / back"],
+  ["practical", "Practical"], ["sun-moon", "Sun / moon"],
+  ["negative", "Negative fill"],
+] as const;
+const roleLabel = (r?: string) => LIGHT_ROLES.find(([v]) => v === r)?.[1] ?? "Key";
+function inferRole(light: Item): string {
+  if (light.role) return light.role;
+  const l = light.label.toLowerCase();
+  if (light.modifier === "negative" || l.includes("negative")) return "negative";
+  if (light.gearId === "generic-practical" || l.includes("practical") || l.includes("pendant") || l.includes("lamp")) return "practical";
+  if (l.includes("rim") || l.includes("back")) return "rim";
+  if (l.includes("fill") || l.includes("bounce") || l.includes("reflector")) return "fill";
+  if (light.gearId === "generic-hmi" || l.includes("hmi") || l.includes("sun") || l.includes("moon")) return "sun-moon";
+  return "key";
+}
+/** Add-a-light list (Lighting tab): modifier-first, like a pro editor.
+    Each entry places a real fixture with that modifier, aimed at the actor. */
+const ADD_LIGHTS: { label: string; lib: string; modifier: string; gel?: string; role: string; hint: string }[] = [
+  { label: "Softbox", lib: "Softbox", modifier: "softbox", role: "key", hint: "Soft key" },
+  { label: "Beauty dish", lib: "Key LED Panel", modifier: "beauty", role: "key", hint: "Crisp beauty key" },
+  { label: "Stripbox", lib: "Key LED Panel", modifier: "stripbox", role: "rim", hint: "Edge / rim strip" },
+  { label: "Octabox", lib: "Softbox", modifier: "octabox", role: "key", hint: "Round soft key" },
+  { label: "Umbrella", lib: "Fill Light", modifier: "umbrella", role: "fill", hint: "Broad soft fill" },
+  { label: "Fresnel", lib: "Fresnel Spot", modifier: "fresnel", role: "key", hint: "Hard spot punch" },
+  { label: "RGB tube", lib: "Tube Light", modifier: "bare", gel: "teal", role: "rim", hint: "Colour accent" },
+  { label: "Snoot", lib: "Fresnel Spot", modifier: "snoot", role: "key", hint: "Tight pool of light" },
+  { label: "Flag / cutter", lib: "Bounce / Reflector", modifier: "flag", role: "negative", hint: "Cuts spill" },
+  { label: "Diffusion frame", lib: "Softbox", modifier: "diffusion", role: "key", hint: "Window-soft key" },
+  { label: "Bounce", lib: "Bounce / Reflector", modifier: "bounce", role: "fill", hint: "Returned key" },
+  { label: "Negative fill", lib: "Bounce / Reflector", modifier: "negative", role: "negative", hint: "Eats bounce" },
+];
+/** Actor blocking actions (Scene tab) — cinema beats mapped onto the
+    figure poses the Frame / plan / 3D renderers already draw. */
+const BLOCKING_ACTIONS: { label: string; pose: string; hint: string }[] = [
+  { label: "Dialogue two-shot", pose: "pair", hint: "Turned to partner, arm in play" },
+  { label: "Over-shoulder", pose: "standing", hint: "Foreground shoulder for OTS" },
+  { label: "Entrance / walk-in", pose: "walking", hint: "Mid-stride entrance mark" },
+  { label: "Seated interview", pose: "seated", hint: "Chair / sofa dialogue" },
+  { label: "Hero standing", pose: "standing", hint: "Classic standing mark" },
+  { label: "Performance", pose: "dancing", hint: "Dance / stage energy" },
+  { label: "Reclining / bed scene", pose: "reclining", hint: "Lying / reclined beat" },
+  { label: "Auto blocking", pose: "auto", hint: "Seated at furniture, else standing" },
+];
+/** Ambient / studio brightness as 0..1 (house lights toggle × %). */
+const ambient01 = (scene: SceneSettings) =>
+  scene.houseLights ? Math.min(100, Math.max(0, scene.ambient ?? 50)) / 100 : 0;
 interface MicDef {
   id: string; name: string; brand: string; type: string; pattern: string;
   switchable?: boolean; freq: string; sensDb: number; sensLabel: string;
@@ -1048,6 +1116,7 @@ const DEFAULT_SCENE: SceneSettings = {
   schedule: "09:00 Crew call & setup\n10:00 Shoot block 1\n13:00 Lunch\n14:00 Shoot block 2\n17:00 Wrap & backup",
   environment: "room", todHour: 10, fog: 0, rain: 0, dust: 0,
   aspect: "16:9", lookId: "",
+  ambient: 50, autoFaceAim: false, savedLooks: [],
 };
 
 /* ================= Cinematic environments (Next Level extension) =================
@@ -2043,7 +2112,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
 
   /* ---- lighting model (matches the plan) ---- */
   const ambient = (night ? 0.2 : dusk ? 0.38 : golden ? 0.5 : 0.62)
-    + (scene.houseLights ? 0.22 : 0)
+    + ambient01(scene) * 0.44
     + (!night ? scene.sunIntensity / 100 * 0.18 : 0);
   const allLights = items.filter((i) => i.kind === "light");
   /* Solo: when any light is soloed, only soloed lights contribute. */
@@ -4266,7 +4335,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
             const c = P(lx, 0, room.h - 0.15);
             const d = Math.max(1, relOf(lx, 0).depth);
             if (d > 0) parts.push(<g key={`lamp${lx}`}>
-              <circle cx={c.x} cy={c.y} r={pxPerFt(d) * 1.5} fill={`url(#vf-glow-${uid})`} opacity="0.75" />
+              <circle cx={c.x} cy={c.y} r={pxPerFt(d) * 1.5} fill={`url(#vf-glow-${uid})`} opacity={0.25 + ambient01(scene) * 1.0} />
               <ellipse cx={c.x} cy={c.y} rx={pxPerFt(d) * 0.55} ry={pxPerFt(d) * 0.16}
                 fill="#fff3cf" />
             </g>);
@@ -4303,7 +4372,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
       }
       if (env.id === "studio") {
         parts.push(<g key="cyc">
-          <ellipse cx={W / 2} cy={horizonY + 6} rx={W * 0.42} ry={H * 0.34} fill="#fff3d6" opacity={scene.houseLights ? 0.16 : 0.07} />
+          <ellipse cx={W / 2} cy={horizonY + 6} rx={W * 0.42} ry={H * 0.34} fill="#fff3d6" opacity={0.07 + ambient01(scene) * 0.18} />
         </g>);
       }
     }
@@ -4521,7 +4590,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
       {cam && keyLight.tint && keyLight.total > 0.25 && (
         <rect width={W} height={H} fill={keyLight.tint}
           opacity={clampN(keyLight.tintShare * 0.16, 0.02, 0.16)} pointerEvents="none" />)}
-      {scene.houseLights && <rect width={W} height={H} fill="#fff3d6" opacity="0.08" pointerEvents="none" />}
+      {scene.houseLights && <rect width={W} height={H} fill="#fff3d6" opacity={ambient01(scene) * 0.16} pointerEvents="none" />}
       {/* cinematic look grade */}
       {cam && cineLook && <rect width={W} height={H} fill={cineLook.tint}
         opacity={cineLook.tintOpacity} pointerEvents="none" />}
@@ -5286,9 +5355,17 @@ function RecBar({ playing, time, length, onToggle, moveLabel }: {
 /** Pseudo-3D orbit preview: the 2D plan extruded into shaded boxes.
     Drag to orbit, scroll to zoom — walls, furniture, people, cameras
     and lights all stand up in space. (Future Scope demo.) */
-function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
+function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds,
+  selectedId, onSelect, onMoveItem, onMoveStart, onShotSize }: {
   items: Item[]; scene: SceneSettings; autoSpin?: boolean; tall?: boolean;
   movingIds?: ReadonlySet<string>;
+  /* Pro-editor grammar: selection + transform gizmo + framing shortcuts.
+     Optional so the presentation / Next Level previews stay view-only. */
+  selectedId?: string | null;
+  onSelect?: (id: string) => void;
+  onMoveItem?: (id: string, x: number, y: number, height?: number) => void;
+  onMoveStart?: (id: string) => void;
+  onShotSize?: (code: string, ratio: number, focal: number, height: number) => void;
 }) {
   const [yaw, setYaw] = useState(-34);
   const [elev, setElev] = useState(54);
@@ -5297,6 +5374,16 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
   const dragRef = useRef<{ x: number; y: number } | null>(null);
   const orbitRafRef = useRef(0);
   const orbitDeltaRef = useRef({ dx: 0, dy: 0 });
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ d0: number; z0: number } | null>(null);
+  const candidateRef = useRef<{ id: string; x: number; y: number } | null>(null);
+  const gizmoRef = useRef<null | {
+    axis: "x" | "y" | "z"; id: string; startX: number; startY: number;
+    origX: number; origY: number; origH: number;
+    unit: { x: number; y: number }; rectW: number; rectH: number;
+  }>(null);
+  const gizmoRafRef = useRef(0);
+  const gizmoPointRef = useRef<{ clientX: number; clientY: number } | null>(null);
   useEffect(() => { setSpin(autoSpin && !prefersReducedMotion()); }, [autoSpin]);
   useEffect(() => () => cancelAnimationFrame(orbitRafRef.current), []);
   const [walkT, setWalkT] = useState(0);
@@ -5554,6 +5641,25 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
         </g>
       );
     }
+    if (it.label === "Tree" || it.label === "Plant") {
+      const tree = it.label === "Tree";
+      const topZ = tree ? 11.5 : 4.2;
+      const base = proj(it.x, it.y, 0);
+      const top = proj(it.x, it.y, topZ * 0.62);
+      const greens = tree ? ["#2e4a28", "#3d5f34", "#4d7340"] : ["#3d5f34", "#4d7340", "#5d854c"];
+      return (
+        <g key={it.id}>
+          <line x1={base.sx} y1={base.sy} x2={top.sx} y2={top.sy}
+            stroke="#4a3a28" strokeWidth={tree ? 7 : 4} strokeLinecap="round" />
+          {[[0, 0.78, 1], [-0.32, 0.66, 0.72], [0.32, 0.68, 0.76], [0, 0.94, 0.8]].map(([fx, fz, fr], i) => {
+            const c = proj(it.x + fx! * it.w * 0.5, it.y, topZ * fz!);
+            return <circle key={i} cx={c.sx} cy={c.sy}
+              r={Math.max(9, scale * it.w * 0.34 * fr!)} fill={greens[i % 3]} opacity="0.92" />;
+          })}
+          {tree && label(it, topZ + 0.8, "#cfe3bd")}
+        </g>
+      );
+    }
     const color = it.kind === "wall" ? "#7a6f5e" : it.kind === "backdrop" ? (it.color || "#4a6b8a")
       : it.kind === "grip" ? "#8a8071" : (it.color && it.color !== KIND_COLOR[it.kind] ? it.color : "#a08b6d");
     return (
@@ -5576,12 +5682,125 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
   const sorted = [...items].sort((a, b) => proj(a.x, a.y, 0).v - proj(b.x, b.y, 0).v);
   const env = envById(scene.environment);
   const ctrl = "rounded-[3px] bg-[#2a2216] px-3 py-1.5 text-[12px] font-bold text-[#fff7e8] ring-1 ring-[#57492e] hover:bg-[#372c1b]";
+  /* ---- pro-editor overlay geometry: selection, aim lines, gizmo ---- */
+  const subj3d = items.find((i) => i.kind === "cast" && i.label !== "Dog" && !i.label.includes("Crowd")) ?? null;
+  const sel3d = selectedId ? items.find((i) => i.id === selectedId) ?? null : null;
+  const faceZ = subj3d ? Math.min(effHeight(subj3d), 5.7) * 0.92 : 5;
+  const aimLines = subj3d ? items
+    .filter((i) => (i.kind === "light" || i.kind === "camera") && i.id !== subj3d.id)
+    .map((i) => {
+      const a = proj(i.x, i.y, effHeight(i));
+      const b = proj(subj3d.x, subj3d.y, faceZ);
+      const soloMuted = i.kind === "light" && items.some((o) => o.kind === "light" && o.solo) && !i.solo;
+      return { id: i.id, a, b, selected: i.id === selectedId,
+        color: i.kind === "camera" ? "#5b93ff" : (gelById(i.gel)?.color ?? "#f5b95e"),
+        opacity: soloMuted || (i.kind === "light" && lightPower01(i) <= 0) ? 0.12 : i.id === selectedId ? 0.95 : 0.45 };
+    }) : [];
+  const selBox = sel3d ? (() => {
+    const z0 = baseZ(sel3d, items);
+    const z1 = sel3d.kind === "wall" ? scene.roomH * 0.92 : z0 + Math.max(0.4, effHeight(sel3d));
+    const cs = cornersOf(sel3d);
+    const bot = cs.map((c) => proj(c.x, c.y, z0));
+    const top = cs.map((c) => proj(c.x, c.y, z1));
+    const edges: [{ sx: number; sy: number }, { sx: number; sy: number }][] = [];
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      edges.push([bot[i]!, bot[j]!], [top[i]!, top[j]!], [bot[i]!, top[i]!]);
+    }
+    return edges;
+  })() : [];
+  const gizmo = sel3d && onMoveItem ? (() => {
+    const gz = sel3d.kind === "cast" ? effHeight(sel3d) * 0.55
+      : Math.max(1, effHeight(sel3d) * 0.72);
+    const o = proj(sel3d.x, sel3d.y, gz);
+    const L = 3.4;
+    const axes = [
+      { axis: "x" as const, color: "#e5484d", end: proj(sel3d.x + L, sel3d.y, gz), label: "X" },
+      { axis: "y" as const, color: "#46a758", end: proj(sel3d.x, sel3d.y + L, gz), label: "Y" },
+      { axis: "z" as const, color: "#3e8ef7", end: proj(sel3d.x, sel3d.y, gz + L), label: "Z" },
+    ];
+    return { o, axes };
+  })() : null;
+  const axisUnit = (axis: "x" | "y" | "z") => {
+    const a = proj(0, 0, 0);
+    const b = axis === "x" ? proj(1, 0, 0) : axis === "y" ? proj(0, 1, 0) : proj(0, 0, 1);
+    return { x: b.sx - a.sx, y: b.sy - a.sy };
+  };
+  const startGizmo = (axis: "x" | "y" | "z") => (e: RPE) => {
+    if (!sel3d || !onMoveItem) return;
+    e.stopPropagation();
+    setSpin(false);
+    onMoveStart?.(sel3d.id);
+    const svg = (e.currentTarget as Element).closest("svg");
+    const rect = svg?.getBoundingClientRect();
+    gizmoRef.current = {
+      axis, id: sel3d.id, startX: e.clientX, startY: e.clientY,
+      origX: sel3d.x, origY: sel3d.y, origH: sel3d.height,
+      unit: axisUnit(axis), rectW: rect?.width || W, rectH: rect?.height || H,
+    };
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+  };
+  const applyGizmo = () => {
+    gizmoRafRef.current = 0;
+    const g = gizmoRef.current, pt = gizmoPointRef.current;
+    if (!g || !pt || !onMoveItem) return;
+    const dx = (pt.clientX - g.startX) * (W / g.rectW);
+    const dy = (pt.clientY - g.startY) * (H / g.rectH);
+    const len2 = g.unit.x * g.unit.x + g.unit.y * g.unit.y || 1;
+    const t = (dx * g.unit.x + dy * g.unit.y) / len2;
+    if (g.axis === "x") onMoveItem(g.id, g.origX + t, g.origY);
+    else if (g.axis === "y") onMoveItem(g.id, g.origX, g.origY + t);
+    else onMoveItem(g.id, g.origX, g.origY, clampN(g.origH + t, 0.5, 20));
+  };
+  /* Histogram estimate from the rig: ambient + sun + light contributions
+     set the mean, contrast between sources sets the spread. */
+  const hist = (() => {
+    const sun = scene.timeOfDay === "Night" ? 0 : scene.sunIntensity / 100;
+    const contribs = items.filter((i) => i.kind === "light")
+      .map((l) => (subj3d ? lightLux(l, subj3d) / 1400 : lightPower01(l) * 0.4));
+    const mean = clampN(0.14 + ambient01(scene) * 0.34 + sun * 0.2
+      + Math.min(0.42, contribs.reduce((a, c) => a + c, 0) / 5), 0.05, 0.95);
+    const spread = clampN(0.1 + (contribs.length > 1
+      ? (Math.max(...contribs) - Math.min(...contribs)) / 6 : 0.05), 0.09, 0.3);
+    const bins = Array.from({ length: 18 }, (_, i) => {
+      const x = i / 17;
+      return Math.exp(-((x - mean) ** 2) / (2 * spread * spread))
+        + 0.35 * Math.exp(-((x - 0.06) ** 2) / 0.004) * (1 - mean)
+        + 0.3 * Math.exp(-((x - 0.96) ** 2) / 0.004) * mean;
+    });
+    const max = Math.max(...bins, 0.01);
+    return { mean, bins: bins.map((b) => b / max) };
+  })();
   return (
     <div className="relative overflow-hidden rounded-[4px] bg-[#171208] ring-1 ring-[#f5b95e]/25">
       <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full cursor-grab touch-none active:cursor-grabbing"
         role="img" aria-label="3D orbit preview of the set — drag to orbit"
-        onPointerDown={(e) => { dragRef.current = { x: e.clientX, y: e.clientY }; setSpin(false); (e.currentTarget as Element).setPointerCapture?.(e.pointerId); }}
+        onPointerDown={(e) => {
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (pointersRef.current.size === 2) {
+            const [a, b] = [...pointersRef.current.values()];
+            pinchRef.current = { d0: Math.max(24, Math.hypot(a!.x - b!.x, a!.y - b!.y)), z0: zoom };
+            dragRef.current = null;
+          } else {
+            dragRef.current = { x: e.clientX, y: e.clientY };
+          }
+          setSpin(false); (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+        }}
         onPointerMove={(e) => {
+          if (gizmoRef.current) {
+            gizmoPointRef.current = { clientX: e.clientX, clientY: e.clientY };
+            if (!gizmoRafRef.current) gizmoRafRef.current = requestAnimationFrame(applyGizmo);
+            return;
+          }
+          if (pointersRef.current.has(e.pointerId)) {
+            pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          }
+          if (pinchRef.current && pointersRef.current.size === 2) {
+            const [a, b] = [...pointersRef.current.values()];
+            const dNow = Math.max(24, Math.hypot(a!.x - b!.x, a!.y - b!.y));
+            setZoom(clampN(pinchRef.current.z0 * (dNow / pinchRef.current.d0), 0.55, 2.4));
+            return;
+          }
           const d = dragRef.current; if (!d) return;
           orbitDeltaRef.current.dx += e.clientX - d.x;
           orbitDeltaRef.current.dy += e.clientY - d.y;
@@ -5595,8 +5814,23 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
             if (dy) setElev((v) => clampN(v + dy * 0.32, 10, 86));
           });
         }}
-        onPointerUp={() => { dragRef.current = null; }}
-        onPointerCancel={() => { dragRef.current = null; }}
+        onPointerUp={(e) => {
+          pointersRef.current.delete(e.pointerId);
+          if (pointersRef.current.size < 2) pinchRef.current = null;
+          if (gizmoRef.current) {
+            gizmoPointRef.current = { clientX: e.clientX, clientY: e.clientY };
+            applyGizmo();
+            gizmoRef.current = null;
+          }
+          const cand = candidateRef.current; candidateRef.current = null;
+          if (cand && onSelect && Math.hypot(e.clientX - cand.x, e.clientY - cand.y) < 6) onSelect(cand.id);
+          dragRef.current = null;
+        }}
+        onPointerCancel={(e) => {
+          pointersRef.current.delete(e.pointerId);
+          pinchRef.current = null; gizmoRef.current = null;
+          candidateRef.current = null; dragRef.current = null;
+        }}
         onWheel={(e) => setZoom((z) => clampN(z * (e.deltaY < 0 ? 1.09 : 0.92), 0.55, 2.4))}>
         <defs>
           <linearGradient id="orbit-bg" x1="0" y1="0" x2="0" y2="1">
@@ -5638,6 +5872,39 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
         {!env.exterior && farWalls.map((w) => (
           <polygon key={w.i} points={w.poly} fill={scene.wallColor} opacity="0.34" stroke="#f5b95e" strokeOpacity="0.35" strokeWidth="1.4" />
         ))}
+        {!env.exterior && env.id !== "studio" && (() => {
+          const wy = -scene.roomW / 2;
+          const x0 = -scene.roomL * 0.34, x1 = -scene.roomL * 0.04;
+          const z0 = 2.1, z1 = scene.roomH * 0.8;
+          const winFill = scene.timeOfDay === "Night" ? "#1c2745"
+            : scene.timeOfDay === "Golden Hour" || scene.timeOfDay === "Dusk" ? "#f6b26b" : "#bcd9ea";
+          const mid = proj((x0 + x1) / 2, wy, z0), midT = proj((x0 + x1) / 2, wy, z1);
+          const leftM = proj(x0, wy, (z0 + z1) / 2), rightM = proj(x1, wy, (z0 + z1) / 2);
+          return (
+            <g pointerEvents="none">
+              <polygon points={pts([proj(x0, wy, z0), proj(x1, wy, z0), proj(x1, wy, z1), proj(x0, wy, z1)])}
+                fill={winFill} opacity={scene.timeOfDay === "Night" ? 0.75 : 0.9} stroke="#241a0c" strokeOpacity="0.4" strokeWidth="2" />
+              <line x1={mid.sx} y1={mid.sy} x2={midT.sx} y2={midT.sy}
+                stroke="#241a0c" strokeOpacity="0.45" strokeWidth="2.4" />
+              <line x1={leftM.sx} y1={leftM.sy} x2={rightM.sx} y2={rightM.sy}
+                stroke="#241a0c" strokeOpacity="0.45" strokeWidth="2.4" />
+            </g>
+          );
+        })()}
+        {env.id === "studio" && (
+          <polygon pointerEvents="none" opacity="0.5" fill="#4a4238"
+            points={pts([
+              proj(-scene.roomL / 2, -scene.roomW / 2, 0), proj(scene.roomL / 2, -scene.roomW / 2, 0),
+              proj(scene.roomL / 2, -scene.roomW / 2, scene.roomH), proj(-scene.roomL / 2, -scene.roomW / 2, scene.roomH),
+            ])} />
+        )}
+        {env.id === "forest" && scene.sunIntensity > 0 && (
+          <g pointerEvents="none" fill="#ffe9b0" opacity={0.1 + scene.sunIntensity / 700}>
+            {[0.16, 0.38, 0.58, 0.8].map((f, i) => (
+              <polygon key={i} points={`${W * f},0 ${W * f + 46},0 ${W * f + 150},${H * 0.72} ${W * f + 84},${H * 0.72}`} />
+            ))}
+          </g>
+        )}
         <polygon points={pts(floorPts)} fill="url(#orbit-floor)" stroke="#8a6a34" strokeWidth="2" />
         {Array.from({ length: Math.floor(scene.roomL / 5) + 1 }, (_, i) => {
           const x = -scene.roomL / 2 + i * 5;
@@ -5649,7 +5916,22 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
           const a = proj(-scene.roomL / 2, y, 0.02), b = proj(scene.roomL / 2, y, 0.02);
           return <line key={`gy${i}`} x1={a.sx} y1={a.sy} x2={b.sx} y2={b.sy} stroke="#8a6a34" strokeOpacity="0.28" strokeWidth="1" />;
         })}
+        {aimLines.map((l) => (
+          <line key={`aim-${l.id}`} x1={l.a.sx} y1={l.a.sy} x2={l.b.sx} y2={l.b.sy}
+            stroke={l.color} strokeWidth={l.selected ? 2.2 : 1.4}
+            strokeDasharray="7 6" opacity={l.opacity} pointerEvents="none" />
+        ))}
         {sorted.map(renderItem)}
+        {ambient01(scene) > 0 && (
+          <rect width={W} height={H} fill="#fff3d6" opacity={ambient01(scene) * 0.13} pointerEvents="none" />
+        )}
+        {(scene.dust ?? 0) > 2 && (
+          <g fill="#ffeecb" pointerEvents="none" opacity={(scene.dust ?? 0) / 100 * 0.55}>
+            {Array.from({ length: 40 }, (_, i) => (
+              <circle key={i} cx={(i * 97) % W} cy={(i * 61) % H} r={1 + (i % 3) * 0.7} />
+            ))}
+          </g>
+        )}
         {(scene.fog ?? 0) > 2 && <rect width={W} height={H} fill="#e8eef4" opacity={(scene.fog ?? 0) / 100 * 0.22} pointerEvents="none" />}
         {(scene.rain ?? 0) > 2 && (
           <g stroke="#d6e6ff" strokeLinecap="round" opacity={0.3 + (scene.rain ?? 0) / 100 * 0.5} pointerEvents="none">
@@ -5658,22 +5940,118 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
               return <line key={i} x1={x} y1={y} x2={x - 6} y2={y + 18} strokeWidth="1.2" />;
             })}
           </g>)}
+        {selBox.map(([a, b], i) => (
+          <line key={`selbox-${i}`} x1={a.sx} y1={a.sy} x2={b.sx} y2={b.sy}
+            stroke="#fff7e8" strokeWidth="1.6" strokeDasharray="6 4" opacity="0.9" pointerEvents="none" />
+        ))}
+        {onSelect && items.filter((i) => i.kind !== "road" && i.label !== "Rug").map((it) => {
+          const c = proj(it.x, it.y, Math.max(0.6, effHeight(it) * 0.55));
+          return (
+            <circle key={`hit-${it.id}`} cx={c.sx} cy={c.sy}
+              r={clampN(scale * 1.15, 18, 36)} fill="transparent" style={{ cursor: "pointer" }}
+              onPointerDown={(e) => { candidateRef.current = { id: it.id, x: e.clientX, y: e.clientY }; }}>
+              <title>{it.label} — click to select</title>
+            </circle>
+          );
+        })}
+        {gizmo && sel3d && (
+          <g>
+            <circle cx={gizmo.o.sx} cy={gizmo.o.sy} r="5" fill="#fff7e8" stroke="#241a0c" strokeWidth="1.6" pointerEvents="none" />
+            {gizmo.axes.map(({ axis, color, end, label: axLabel }) => {
+              const dx = end.sx - gizmo.o.sx, dy = end.sy - gizmo.o.sy;
+              const len = Math.hypot(dx, dy) || 1;
+              const ux = dx / len, uy = dy / len;
+              const tip = { x: end.sx + ux * 13, y: end.sy + uy * 13 };
+              const left = { x: end.sx - uy * 6.5, y: end.sy + ux * 6.5 };
+              const right = { x: end.sx + uy * 6.5, y: end.sy - ux * 6.5 };
+              return (
+                <g key={axis} style={{ cursor: "grab", touchAction: "none" }}
+                  onPointerDown={startGizmo(axis)}
+                  onPointerMove={(e) => {
+                    if (!gizmoRef.current) return;
+                    gizmoPointRef.current = { clientX: e.clientX, clientY: e.clientY };
+                    if (!gizmoRafRef.current) gizmoRafRef.current = requestAnimationFrame(applyGizmo);
+                  }}
+                  onPointerUp={(e) => {
+                    if (!gizmoRef.current) return;
+                    gizmoPointRef.current = { clientX: e.clientX, clientY: e.clientY };
+                    applyGizmo(); gizmoRef.current = null;
+                  }}>
+                  <title>{`Drag to move ${sel3d.label} along ${axLabel}${axis === "z" ? " (height)" : ""}`}</title>
+                  <line x1={gizmo.o.sx} y1={gizmo.o.sy} x2={end.sx} y2={end.sy}
+                    stroke="transparent" strokeWidth="20" />
+                  <line x1={gizmo.o.sx} y1={gizmo.o.sy} x2={end.sx} y2={end.sy}
+                    stroke={color} strokeWidth="3.4" strokeLinecap="round" pointerEvents="none" />
+                  <polygon points={`${tip.x},${tip.y} ${left.x},${left.y} ${right.x},${right.y}`}
+                    fill={color} stroke="#fff7e8" strokeWidth="1.2" pointerEvents="none" />
+                  <text x={tip.x + ux * 9} y={tip.y + uy * 9 + 4} textAnchor="middle"
+                    fontSize="13" fontWeight="800" fill={color} pointerEvents="none"
+                    style={{ paintOrder: "stroke", stroke: "#171208", strokeWidth: 3.5 }}>{axLabel}</text>
+                </g>
+              );
+            })}
+          </g>
+        )}
       </svg>
       <div className="absolute left-3 top-3 flex items-center gap-2 rounded-[3px] bg-black/45 py-1.5 pl-3 pr-3.5 text-[11.5px] font-bold text-[#eec27a] ring-1 ring-[#453a26]">
         <IconMemo name="orbit" size={15} /> 3D ORBIT · {env.label} · Future Scope demo
       </div>
-      <div className="absolute bottom-3 left-3 flex flex-wrap gap-1.5">
-        <button type="button" className={ctrl} aria-label="Reset 3D view"
-          onClick={() => { setYaw(-34); setElev(54); setZoom(1); }}>Reset view</button>
-        <button type="button" className={ctrl} aria-label="Top view in 3D"
-          onClick={() => { setElev(84); setSpin(false); }}>Top</button>
-        <button type="button" className={ctrl} aria-label="Front view in 3D"
-          onClick={() => { setYaw(0); setElev(16); setSpin(false); }}>Front</button>
-        <button type="button" className={ctrl} aria-pressed={spin} aria-label="Toggle 3D auto-rotate"
-          onClick={() => setSpin(!spin)}>{spin ? "❚❚ Auto-rotate" : "▶ Auto-rotate"}</button>
+      {/* histogram inset — exposure estimate from the rig */}
+      <div className="absolute right-3 top-3 w-32 rounded-[3px] bg-black/55 px-2.5 pb-2 pt-1.5 ring-1 ring-[#453a26] sm:w-36"
+        role="img" aria-label={`Histogram estimate, mean exposure ${Math.round(hist.mean * 100)} percent`}>
+        <div className="flex items-baseline justify-between text-[10px] font-bold uppercase tracking-[0.12em] text-[#eec27a]">
+          <span>Histogram</span><span className="font-mono normal-case tracking-normal text-[#e8dcc2]">{Math.round(hist.mean * 100)}%</span>
+        </div>
+        <svg viewBox="0 0 108 34" className="mt-1 block w-full" aria-hidden="true">
+          {hist.bins.map((b, i) => (
+            <rect key={i} x={i * 6} y={34 - b * 32} width={5} height={Math.max(1, b * 32)}
+              fill={i < 5 ? "#7aa2c8" : i > 13 ? "#f5b95e" : "#e8dcc2"} opacity="0.9" />
+          ))}
+        </svg>
+        <div className="flex justify-between font-mono text-[9px] text-[#cbbd9c]"><span>shadows</span><span>highlights</span></div>
       </div>
-      <span className="absolute bottom-3 right-3 hidden rounded-[3px] bg-black/45 px-3 py-1.5 text-[11px] font-semibold text-[#e8dcc2] ring-1 ring-[#453a26] sm:block">
-        Drag to orbit · scroll to zoom
+      {/* mini floor-plan inset */}
+      <div className="absolute bottom-16 right-3 hidden w-36 rounded-[3px] bg-black/55 p-1.5 ring-1 ring-[#453a26] min-[560px]:block sm:w-44">
+        <div className="flex items-baseline justify-between px-0.5 pb-1 text-[10px] font-bold uppercase tracking-[0.12em] text-[#eec27a]">
+          <span>Floor plan</span>
+          <span className="max-w-[55%] truncate normal-case tracking-normal text-[#e8dcc2]">{sel3d ? sel3d.label : env.label}</span>
+        </div>
+        <div className="aspect-[4/3] overflow-hidden rounded-[2px]">
+          <MiniPlan doc={{ scene, items, shots: [], keys: {} }} />
+        </div>
+      </div>
+      <div className="absolute inset-x-3 bottom-3 flex flex-wrap items-end justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" className={ctrl} aria-label="Reset 3D view"
+            onClick={() => { setYaw(-34); setElev(54); setZoom(1); }}>Reset view</button>
+          <button type="button" className={ctrl} aria-label="Top view in 3D"
+            onClick={() => { setElev(84); setSpin(false); }}>Top</button>
+          <button type="button" className={ctrl} aria-label="Front view in 3D"
+            onClick={() => { setYaw(0); setElev(16); setSpin(false); }}>Front</button>
+          <button type="button" className={ctrl} aria-pressed={spin} aria-label="Toggle 3D auto-rotate"
+            onClick={() => setSpin(!spin)}>{spin ? "❚❚ Auto-rotate" : "▶ Auto-rotate"}</button>
+          <button type="button" className={ctrl} aria-label="Zoom out in 3D"
+            onClick={() => setZoom((z) => clampN(z * 0.85, 0.55, 2.4))}>−</button>
+          <button type="button" className={ctrl} aria-label="Zoom in in 3D"
+            onClick={() => setZoom((z) => clampN(z * 1.18, 0.55, 2.4))}>+</button>
+        </div>
+        <div className="flex items-center gap-1 rounded-[3px] bg-black/55 p-1 ring-1 ring-[#453a26]"
+          role="group" aria-label="Framing shortcuts — shot sizes">
+          <span className="hidden px-1.5 text-[10px] font-bold uppercase tracking-[0.12em] text-[#eec27a] sm:inline">Frame</span>
+          {SHOT_SIZES.map(([code, name, ratio, focal, height]) => (
+            <button key={code} type="button"
+              aria-label={`Frame a ${name.toLowerCase()} (${code})`}
+              title={`${name} — reframes the preview camera on the actor`}
+              className="rounded-[3px] px-2 py-1.5 font-mono text-[11.5px] font-bold text-[#e8dcc2] hover:bg-[#372c1b] hover:text-[#fff7e8]"
+              onClick={() => {
+                if (onShotSize) onShotSize(code, ratio, focal, height);
+                else { setZoom(code === "ECU" ? 2.1 : code === "CU" ? 1.7 : code === "MS" ? 1.25 : code === "WS" ? 0.9 : 0.62); setElev(38); setSpin(false); }
+              }}>{code}</button>
+          ))}
+        </div>
+      </div>
+      <span className="absolute left-3 top-12 hidden rounded-[3px] bg-black/45 px-3 py-1.5 text-[11px] font-semibold text-[#e8dcc2] ring-1 ring-[#453a26] md:block">
+        Drag to orbit · scroll / pinch to zoom{onMoveItem ? " · drag gizmo arrows to move · click an object to select" : ""}
       </span>
     </div>
   );
@@ -5801,6 +6179,11 @@ export function App() {
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>("details");
   const [mobilePanel, setMobilePanel] = useState<MobilePanel>("plan");
+  /* Pro-editor grammar: Lighting / Scene / Looks left tabs and a
+     Plan / 3D / Frame center viewport switcher. */
+  const [leftTab, setLeftTab] = useState<"lighting" | "scene" | "looks">("scene");
+  const [viewport, setViewport] = useState<"plan" | "3d" | "frame">("plan");
+  const [savedLookName, setSavedLookName] = useState("");
   const [vfCamId, setVfCamId] = useState<string | null>(null);
   const [dof, setDof] = useState(true);
   const [grain, setGrain] = useState(true);
@@ -6025,7 +6408,20 @@ export function App() {
 
   const updateItem = (id: string, patch: Partial<Item>) => {
     if (!canEdit) return;
-    setDoc((d) => ({ ...d, items: d.items.map((i) => (i.id === id ? clampInside({ ...i, ...patch }, d.scene) : i)) }));
+    setDoc((d) => {
+      let next = d.items.map((i) => (i.id === id ? clampInside({ ...i, ...patch }, d.scene) : i));
+      /* Auto face aim: every light tracks the lead actor's face as the
+         actor or the lights move (manual aim on one light still wins
+         for that edit). */
+      if (d.scene.autoFaceAim) {
+        const subj = next.find((i) => i.kind === "cast" && i.label !== "Dog" && !i.label.includes("Crowd"));
+        if (subj) {
+          next = next.map((i) => (i.kind === "light" && !(i.id === id && patch.rot !== undefined)
+            ? { ...i, rot: Math.round(bearing(i.x, i.y, subj.x, subj.y)) } : i));
+        }
+      }
+      return { ...d, items: next };
+    });
   };
   const updateScene = (patch: Partial<SceneSettings>) => {
     if (!canEdit) return;
@@ -6037,6 +6433,9 @@ export function App() {
 
   const addFromLibrary = (e: LibEntry, at?: { x: number; y: number }) => {
     if (!canEdit) { flash("Reviewers can view, comment and approve — only the owner edits a set."); return; }
+    if (e.kind === "light" && items.filter((i) => i.kind === "light").length >= 8) {
+      flash("Placed lights 8/8 — remove a light before adding another."); return;
+    }
     pushHistory(`Add ${e.label}`);
     const n = items.filter((i) => i.kind === e.kind).length;
     const it = mkItem(e, at?.x ?? (n % 5 - 2) * 2.4, at?.y ?? (n % 3) * 2.4 - 1,
@@ -6662,8 +7061,8 @@ export function App() {
   const lightAtSubject = useMemo(() => subject
     ? activeLights.reduce((sum, l) => sum + lightContribution(l, subject), 0)
       + (scene.timeOfDay === "Day" ? scene.sunIntensity / 8 : scene.timeOfDay === "Night" ? 0.4 : 3)
-      + (scene.houseLights ? 2.5 : 0)
-    : 0, [subject, activeLights, scene.timeOfDay, scene.sunIntensity, scene.houseLights]);
+      + ambient01(scene) * 5
+    : 0, [subject, activeLights, scene.timeOfDay, scene.sunIntensity, scene.houseLights, scene.ambient]);
   const exposureStops = (cam: Item) => {
     const evSetting = Math.log2((cam.aperture ** 2) * cam.shutter) - Math.log2(cam.iso / 100);
     const evScene = Math.log2(Math.max(0.05, lightAtSubject) * 22);
@@ -6866,9 +7265,12 @@ export function App() {
       const existing = items.find((i) => i.label === ll.label);
       const base = existing ?? mkItem(findLib(ll.lib), x, y, rot, ll.label);
       const ld = lightById(base.gearId);
+      const role = ll.label.toLowerCase().includes("rim") ? "rim"
+        : ll.label.toLowerCase().includes("fill") ? "fill" : "key";
       return clampInside({ ...base, x, y, rot, intensity: ll.intensity,
         tempK: Math.min(ld.cctMax, Math.max(ld.cctMin, ll.tempK)),
         gel: ll.gel, modifier: ll.modifier ?? base.modifier ?? "bare",
+        role, motivation: base.motivation,
         lightMode: "continuous" as const, lightOff: false, solo: false }, scene);
     });
     const labels = new Set(placed.map((t) => t.label));
@@ -6902,6 +7304,151 @@ export function App() {
       rot: Math.round(bearing(placed.x, placed.y, subject.x, subject.y)) });
     setSelectedId(cam.id);
     flash(`${code} on ${subject.label} — ${cam.label} at ${f}mm, ${depth.toFixed(1)} ft out.`);
+  };
+
+  /* ===== Pro-editor parity: Lighting / Scene / Looks actions ===== */
+  const MOTIVATION_DEFAULT: Record<string, string> = {
+    key: "Main motivated source — window, sun or rigged key.",
+    fill: "Lifts shadows without killing contrast.",
+    rim: "Separates the actor from the background.",
+    practical: "Seen in frame — justifies the warm fill.",
+    "sun-moon": "The location's own sun / moon does the work.",
+    negative: "Black solid eats bounce — deeper shadow side.",
+  };
+  const placeAroundSubject = (role: string) => {
+    const baseAngle: Record<string, number> = {
+      key: -55, fill: 55, rim: 165, practical: 100, "sun-moon": -140, negative: 78,
+    };
+    const a = ((baseAngle[role] ?? -55) + lights.length * 14) * D2R;
+    const d = role === "rim" ? 9.5 : 8;
+    const cx = subject?.x ?? 0, cy = subject?.y ?? -3;
+    return { x: cx + Math.sin(a) * d, y: cy + Math.cos(a) * d, cx, cy };
+  };
+  const addModifierLight = (entry: (typeof ADD_LIGHTS)[number]) => {
+    if (!canEdit) { flash("Reviewers view the result — only the owner rigs lights."); return; }
+    if (lights.length >= 8) { flash("Placed lights 8/8 — remove a light before adding another."); return; }
+    pushHistory(`Add light: ${entry.label}`);
+    const pos = placeAroundSubject(entry.role);
+    const same = items.filter((i) => i.label.startsWith(entry.label)).length;
+    const label = same ? `${entry.label} ${same + 1}` : entry.label;
+    const it = mkItem(findLib(entry.lib), pos.x, pos.y,
+      Math.round(bearing(pos.x, pos.y, pos.cx, pos.cy)), label);
+    const placed = clampInside({ ...it, modifier: entry.modifier, gel: entry.gel,
+      role: entry.role, motivation: MOTIVATION_DEFAULT[entry.role] }, scene);
+    setDoc((d) => ({ ...d, items: [...d.items, placed] }));
+    setSelectedId(placed.id); setRightTab("details");
+    flash(`${label} placed (${lights.length + 1}/8) — aimed at ${subject ? subject.label : "the mark"}. Tune it in the inspector.`);
+  };
+  const addLightModel = (defId: string) => {
+    if (!canEdit) { flash("Reviewers view the result — only the owner rigs lights."); return; }
+    if (lights.length >= 8) { flash("Placed lights 8/8 — remove a light before adding another."); return; }
+    const def = lightById(defId);
+    pushHistory(`Add light: ${def.name}`);
+    const pos = placeAroundSubject("key");
+    const it = mkItem(findLib("Key LED Panel"), pos.x, pos.y,
+      Math.round(bearing(pos.x, pos.y, pos.cx, pos.cy)), def.name);
+    const placed = clampInside({ ...it, gearId: def.id, power: def.watts,
+      tempK: Math.min(def.cctMax, Math.max(def.cctMin, 5600)),
+      modifier: def.modifiers.includes("reflector") ? "reflector" : "bare",
+      price: def.price, rentPrice: def.rent,
+      role: "key", motivation: MOTIVATION_DEFAULT.key }, scene);
+    setDoc((d) => ({ ...d, items: [...d.items, placed] }));
+    setSelectedId(placed.id); setRightTab("details");
+    flash(`${def.name} placed (${lights.length + 1}/8) — ${def.lux1m.toLocaleString("en-IN")} lux @1m bare.`);
+  };
+  const removeAllLights = () => {
+    if (!canEdit || lights.length === 0) return;
+    pushHistory("Remove all lights");
+    setDoc((d) => ({ ...d, items: d.items.filter((i) => i.kind !== "light") }));
+    if (selected?.kind === "light") setSelectedId(null);
+    flash("All lights removed — ambient and sun only. Undo brings the rig back.");
+  };
+  /** Distance of all lights: scale every light's floor distance from the
+      actor proportionally, keeping direction and aim (inverse-square
+      does the rest — closer is brighter, fast). */
+  const setAllLightDistance = (targetM: number) => {
+    if (!canEdit || !subject || lights.length === 0) return;
+    const avgFt = lights.reduce((a, l) => a + dist(l, subject), 0) / lights.length;
+    if (avgFt <= 0) return;
+    const factor = mToFt(targetM) / avgFt;
+    setDoc((d) => ({
+      ...d,
+      items: d.items.map((i) => {
+        if (i.kind !== "light") return i;
+        const nx = subject.x + (i.x - subject.x) * factor;
+        const ny = subject.y + (i.y - subject.y) * factor;
+        return clampInside({ ...i, x: nx, y: ny,
+          rot: Math.round(bearing(nx, ny, subject.x, subject.y)) }, d.scene);
+      }),
+    }));
+  };
+  const toggleAutoFaceAim = (on: boolean) => {
+    if (!canEdit) return;
+    updateScene({ autoFaceAim: on });
+    if (on && subject) {
+      setDoc((d) => ({
+        ...d,
+        items: d.items.map((i) => (i.kind === "light"
+          ? { ...i, rot: Math.round(bearing(i.x, i.y, subject.x, subject.y)) } : i)),
+      }));
+      flash(`Auto face aim on — every light tracks ${subject.label}'s face.`);
+    } else {
+      flash("Auto face aim off — aim lights by hand.");
+    }
+  };
+  const saveMyLook = () => {
+    if (!canEdit) { flash("Reviewers view the result — only the owner saves looks."); return; }
+    if (lights.length === 0) { flash("Rig at least one light first — a look is a lighting setup."); return; }
+    const existing = scene.savedLooks ?? [];
+    const name = savedLookName.trim() || `My look ${existing.length + 1}`;
+    const dominantGel = lights.map((l) => gelById(l.gel)).find(Boolean);
+    const look: SavedLook = {
+      id: nid(), name,
+      desc: `${lights.length} light${lights.length === 1 ? "" : "s"} · ${envById(scene.environment).label} · ${hourLabel(scene.todHour ?? 10)}`,
+      tint: dominantGel?.color ?? lookById(scene.lookId)?.tint ?? "#8a6a34",
+      fog: scene.fog ?? 0, rain: scene.rain ?? 0, dust: scene.dust ?? 0,
+      todHour: scene.todHour, timeOfDay: scene.timeOfDay,
+      states: captureLightStates(items),
+    };
+    updateScene({ savedLooks: [...existing, look] });
+    setSavedLookName("");
+    flash(`${name} saved to My looks — ${look.desc}.`);
+  };
+  const applySavedLook = (look: SavedLook) => {
+    if (!canEdit) { flash("Reviewers view the result — only the owner applies looks."); return; }
+    pushHistory(`My look: ${look.name}`);
+    setDoc((d) => ({
+      ...d,
+      items: applyLightStates(d.items, look.states).map((i) => clampInside(i, d.scene)),
+      scene: { ...d.scene, lookId: "", fog: look.fog, rain: look.rain, dust: look.dust,
+        ...(look.todHour != null ? { todHour: look.todHour, timeOfDay: look.timeOfDay ?? todFromHour(look.todHour) } : {}) },
+    }));
+    setMobilePanel("frame");
+    flash(`${look.name} look applied — ${look.desc}.`);
+  };
+  const deleteSavedLook = (id: string) => {
+    if (!canEdit) return;
+    updateScene({ savedLooks: (scene.savedLooks ?? []).filter((l) => l.id !== id) });
+    flash("Saved look deleted.");
+  };
+  const blockingTarget = (selected?.kind === "cast" ? selected : subject);
+  const applyBlockingAction = (action: (typeof BLOCKING_ACTIONS)[number]) => {
+    if (!canEdit) { flash("Reviewers view the result — only the owner blocks actors."); return; }
+    if (!blockingTarget) { flash("Add an actor first — blocking needs a cast member."); return; }
+    pushHistory(`Blocking: ${action.label}`);
+    updateItem(blockingTarget.id, { pose: action.pose });
+    setSelectedId(blockingTarget.id);
+    flash(`${blockingTarget.label}: ${action.label} — ${action.hint.toLowerCase()}.`);
+  };
+  const faceTarget = (which: "camera" | "partner") => {
+    if (!canEdit || !blockingTarget) return;
+    const target = which === "camera" ? vfCam : cast.find((c) => c.id !== blockingTarget.id);
+    if (!target) { flash(which === "camera" ? "Add a camera first." : "Add a second actor for partner eyeline."); return; }
+    pushHistory(`Eyeline: ${blockingTarget.label}`);
+    updateItem(blockingTarget.id, {
+      rot: Math.round(bearing(blockingTarget.x, blockingTarget.y, target.x, target.y)),
+    });
+    flash(`${blockingTarget.label} now faces ${target.label} — eyeline set.`);
   };
 
   /* One-click Demo Set: the perfect class example, ready to present. */
@@ -7669,7 +8216,7 @@ export function App() {
             <div>
               <h3 className="ss-kicker text-[var(--accent)]">Future scope</h3>
               <ul className="mt-3 space-y-2 text-[13.5px] leading-relaxed text-[var(--dim)]">
-                {["Cinematic environments — forest, street, rooftop, beach, desert, neon city, rain alley, cafe", "Cinematic Looks — neo-noir, moonlight, teal & orange and more", "3D orbit preview of the set", "AI lighting assistant (portrait / podcast / product)",
+                {["Cinematic environments — forest, street, rooftop, beach, desert, neon city, rain alley, cafe", "Cinematic Looks — neo-noir, moonlight, teal & orange and more", "Pro editor — Lighting / Scene / Looks panels, Plan / 3D / Frame viewport, transform gizmo", "AI lighting assistant (portrait / podcast / product)",
                   "Camera-movement playback — dolly, pan, orbit", "Studio booking"].map((t) => (
                   <li key={t} className="flex gap-2"><span aria-hidden className="shrink-0 font-mono text-[var(--faint)]">→</span>{t}</li>
                 ))}
@@ -7715,7 +8262,7 @@ export function App() {
             "Drag, move, rotate, duplicate and delete with full undo/redo history, snap and alignment guides, and keyboard shortcuts. Planning only works when changing your mind is free.",
             "Try editing", () => goPage("editor")],
           ["FR-03", "Light it before you rig it", "High priority",
-            "Rembrandt, butterfly, loop, split and three-point presets arrange key, fill and rim around the subject. Per-light power, angle and colour temperature feed an inverse-square brightness estimate and a lighting score that flags imbalance past 4:1. The Lighting Lab adds colour gels (¼/½/full CTO & CTB plus creative colours), flash power in stops (1/1–1/256), A/B setup comparison, solo/mute per light, a model pose library, and clean Frame PNG / plan SVG exports.",
+            "Rembrandt, butterfly, loop, split and three-point presets arrange key, fill and rim around the subject. Per-light power, angle and colour temperature feed an inverse-square brightness estimate and a lighting score that flags imbalance past 4:1. Beyond Chapter 1, the Next Level pro-editor extension adds Lighting / Scene / Looks panels, a Plan / 3D / Frame viewport (orbit, transform gizmo, aim lines, mini plan + histogram insets), modifier-first add-a-light (softbox to snoot, flags, diffusion, bounce), colour gels (¼/½/full CTO & CTB plus creative colours), power in stops, role + motivation per light, direction / floor-distance / height / to-the-face sliders, A/B setups, saved looks, ambient brightness and auto face aim — all labelled Future Scope in the editor.",
             "Open the Studio", () => goPage("editor")],
           ["FR-04", "Know your frame before you rent the lens", "High priority",
             `${BODIES.length} real camera bodies and ${LENSES.length} attachable lenses, mount- and crop-checked. Focal length, aperture, ISO and shutter drive a field-of-view cone computed from sensor width — the preview reframes instantly, so you rent the lens that fits the room.`,
@@ -7780,7 +8327,7 @@ export function App() {
             ["How do camera bodies and lenses work?",
              `Select a camera on the plan, then choose from ${BODIES.length} real bodies and ${LENSES.length} attachable lenses in the dropdowns. Mount compatibility and crop are checked, and field of view is computed from sensor width and focal length — change the focal length and the frame re-composes instantly (FR-04).`],
             ["What do the lighting presets and score mean?",
-             "Rembrandt, butterfly, loop, split and three-point presets place key, fill and rim lights around the subject. Each light's power, angle and colour temperature feed an inverse-square brightness estimate; the lighting score warns when the strongest-to-weakest ratio passes 4:1 (FR-03). In the Lighting Lab (Studio tab) you can also fit CTO/CTB and creative gels, switch a light to flash power in stops, solo or mute lights, keep two setups in A/B slots, and pose the model — standing, seated, reclining, dancing, walking or pair."],
+             "Rembrandt, butterfly, loop, split and three-point presets place key, fill and rim lights around the subject. Each light's power, angle and colour temperature feed an inverse-square brightness estimate; the lighting score warns when the strongest-to-weakest ratio passes 4:1 (FR-03). As a Next Level extension beyond Chapter 1, the Lighting panel adds lights by modifier (softbox, beauty dish, stripbox, octabox, umbrella, Fresnel, RGB tube, snoot, flags, diffusion, bounce), fits CTO/CTB and creative gels, sets power in stops, solos or mutes lights, and keeps two setups in A/B slots; the Scene panel blocks actors (dialogue, over-shoulder, entrance, interview) and the Looks panel applies cinematic presets or your saved looks. The centre viewport switches between Plan, 3D (gizmo + aim lines + insets) and Frame (2.39:1 guides, ECU–EWS) — labelled Future Scope, so the Chapter 1 core stays exactly as written."],
             ["What is the podcast echo score?",
              "StudioSim estimates reverberation time (RT60) from room volume and surface absorption using the Sabine formula, then scores how echoey the room will sound. Add absorption — curtains, panels, rug — and watch the score improve before you record."],
             ["Does my work save automatically?",
@@ -7926,6 +8473,442 @@ export function App() {
   const planLabelBounds = useMemo(
     () => ({ x1: vbX + 0.4, y1: vbY + 0.4, x2: vbX + vbW - 0.4, y2: vbY + vbH - 0.4 }),
     [vbX, vbY, vbW, vbH]);
+
+  /* ===== Left pro-editor panels: Lighting / Scene / Looks =====
+     Arcross-style editor grammar, adapted for cinema locations.
+     The Chapter 1 catalog lives inside Scene ("Add to set"); the
+     inspector on the right keeps Details / Studio / Shots / Checks. */
+  const toggleRow = (label: string, hint: string, checked: boolean,
+    onChange: (v: boolean) => void, aria: string) => (
+    <div className="flex items-center justify-between gap-3 py-1">
+      <span className="min-w-0">
+        <span className="block text-[13px] font-bold leading-tight">{label}</span>
+        <span className="block text-[11.5px] leading-snug text-[var(--dim)]">{hint}</span>
+      </span>
+      <button type="button" role="switch" aria-checked={checked} aria-label={aria}
+        disabled={!canEdit}
+        className={`relative h-7 w-12 shrink-0 rounded-full ring-1 transition-colors disabled:opacity-45 ${checked
+          ? "bg-[#96450a] ring-transparent" : "bg-[var(--surface2)] ring-[var(--border-strong)]"}`}
+        onClick={() => onChange(!checked)}>
+        <span aria-hidden className={`absolute top-1 h-5 w-5 rounded-full bg-[#fff7e8] shadow ring-1 ring-black/20 transition-all ${checked ? "left-6" : "left-1"}`} />
+      </button>
+    </div>
+  );
+  const avgLightDistM = subject && lights.length
+    ? ftToM(lights.reduce((a, l) => a + dist(l, subject), 0) / lights.length) : 0;
+  const lightingPanel = (
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 pb-4 pt-3.5">
+      <div className={panelTitle}>Add a light</div>
+      <p className="mt-1.5 text-[12px] leading-snug text-[var(--dim)]">
+        Click to place it aimed at {subject ? subject.label : "the actor"} — then drag it
+        on the plan or with the 3D gizmo. Modifier losses are labelled estimates.
+      </p>
+      <div className="mt-2.5 grid grid-cols-2 gap-1.5" role="group" aria-label="Add a light by modifier">
+        {ADD_LIGHTS.map((entry) => (
+          <button key={entry.label} type="button" disabled={!canEdit || lights.length >= 8}
+            aria-label={`Add ${entry.label} light`}
+            title={`${entry.label} — ${entry.hint}`}
+            className="card-lift rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-left hover:border-[var(--border-strong)] disabled:opacity-45"
+            onClick={() => addModifierLight(entry)}>
+            <span className="flex items-center gap-1.5 text-[12.5px] font-bold leading-tight">
+              <IconMemo name="sun" size={14} />{entry.label}
+            </span>
+            <span className="mt-0.5 block text-[11px] leading-snug text-[var(--dim)]">{entry.hint} · {roleLabel(entry.role)}</span>
+          </button>
+        ))}
+      </div>
+      <details className="mt-3 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+        <summary className="cursor-pointer text-[12.5px] font-bold" aria-label="More lights — real fixtures">
+          More lights — real fixtures
+        </summary>
+        <div className="mt-2 space-y-1">
+          {LIGHTS.map((def) => (
+            <button key={def.id} type="button" disabled={!canEdit || lights.length >= 8}
+              aria-label={`Add ${def.name}`}
+              className="flex w-full items-center justify-between gap-2 rounded-[3px] px-2 py-1.5 text-left text-[12.5px] hover:bg-[var(--surface2)] disabled:opacity-45"
+              onClick={() => addLightModel(def.id)}>
+              <span className="min-w-0 truncate font-semibold">{def.name}</span>
+              <span className="shrink-0 font-mono text-[11px] text-[var(--dim)]">{def.lux1m.toLocaleString("en-IN")} lux @1m</span>
+            </button>
+          ))}
+        </div>
+        <p className="pb-1 pt-1.5 text-[11px] leading-snug text-[var(--dim)]">{GEAR_SOURCE_NOTE}</p>
+      </details>
+      <details className="mt-2 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+        <summary className="cursor-pointer text-[12.5px] font-bold" aria-label="More surfaces — backdrops">
+          More surfaces — backdrops
+        </summary>
+        <div className="mt-2 flex flex-wrap gap-1.5 pb-1">
+          {["Seamless Paper Backdrop", "Green Screen", "Curtain Backdrop", "Neon Sign Wall", "Acoustic Panels"].map((label) => (
+            <button key={label} type="button" disabled={!canEdit}
+              aria-label={`Add ${label}`}
+              className="rounded-[3px] bg-[var(--surface2)] px-2.5 py-1.5 text-[12px] font-bold ring-1 ring-[var(--border)] hover:ring-[var(--border-strong)] disabled:opacity-45"
+              onClick={() => addFromLibrary(findLib(label))}>{label.replace(" Backdrop", "")}</button>
+          ))}
+        </div>
+      </details>
+
+      <div className="mt-5 flex items-baseline justify-between">
+        <div className={panelTitle}>Placed lights {lights.length}/8</div>
+        {lights.length > 0 && (
+          <button type="button" disabled={!canEdit} aria-label="Remove all lights"
+            className="shrink-0 pl-2 text-[12px] font-bold text-[var(--accent)] hover:underline disabled:opacity-45"
+            onClick={removeAllLights}>Remove all</button>
+        )}
+      </div>
+      {lights.length === 0 ? (
+        <p className="mt-2 text-[12.5px] leading-snug text-[var(--dim)]">
+          No lights yet — the scene is lit by {curEnv.exterior ? "the location's sun/moon" : "ambient only"}.
+          Add a key above to start the rig.
+        </p>
+      ) : (
+        <ul className="mt-1 divide-y divide-[var(--border)]">
+          {lights.map((l) => {
+            const gel = gelById(l.gel);
+            const muted = anySolo && !l.solo;
+            return (
+              <li key={l.id} className={`py-2 ${muted || l.lightOff ? "opacity-55" : ""}`}>
+                <div className="flex items-center gap-2">
+                <span aria-hidden className="h-4 w-4 shrink-0 rounded-[2px] ring-1 ring-black/25"
+                  style={{ background: gel ? gel.color : tempColor(effTempK(l)) }} />
+                <button type="button" className="min-w-0 flex-1 text-left"
+                  aria-label={`Edit ${l.label} in the inspector`}
+                  onClick={() => { setSelectedId(l.id); setRightTab("details"); setMobilePanel("details"); }}>
+                  <span className="block truncate text-[13px] font-bold">
+                    {l.label} <span className="font-semibold text-[var(--accent)]">· {roleLabel(inferRole(l))}</span>
+                  </span>
+                </button>
+                </div>
+                <div className="mt-1 flex items-center gap-1.5 pl-6">
+                  <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--dim)]">
+                    {lightPowerLabel(l)}{gel ? ` · ${gel.short}` : ""} · ≈{effTempK(l).toLocaleString("en-IN")}K
+                    {subject ? ` · ${ftToM(dist(l, subject)).toFixed(1)} m` : ""}
+                  </span>
+                <button type="button" aria-pressed={!!l.solo} disabled={!canEdit}
+                  aria-label={`Solo ${l.label}`}
+                  className={`shrink-0 rounded-[3px] px-2.5 py-1 text-[12px] font-bold ring-1 disabled:opacity-45 ${l.solo
+                    ? "bg-[#96450a] text-[#fff7e8] ring-transparent"
+                    : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                  onClick={() => updateItem(l.id, { solo: !l.solo })}>Solo</button>
+                <button type="button" aria-pressed={!l.lightOff} disabled={!canEdit}
+                  aria-label={l.lightOff ? `Turn on ${l.label}` : `Turn off ${l.label}`}
+                  className={`shrink-0 rounded-[3px] px-2.5 py-1 text-[12px] font-bold ring-1 disabled:opacity-45 ${l.lightOff
+                    ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+                    : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                  onClick={() => updateItem(l.id, { lightOff: !l.lightOff })}>
+                  {l.lightOff ? "Off" : "On"}</button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <div className={`${panelTitle} mt-5`}>Ambient</div>
+      <div className="mt-1">
+        {toggleRow("Ambient / studio lighting",
+          "Soft, shadowless fill for the whole location. Off = motivated sources only.",
+          scene.houseLights,
+          (v) => updateScene({ houseLights: v }),
+          "Toggle ambient studio lighting")}
+        <div className="flex items-center gap-2">
+          <label htmlFor="ambient-pct" className="w-24 shrink-0 text-[12.5px] font-medium text-[var(--dim)]">
+            Brightness
+          </label>
+          <input id="ambient-pct" type="range" min={0} max={100} step={0.5}
+            disabled={!canEdit || !scene.houseLights}
+            aria-label="Ambient brightness percent" className="min-w-0 flex-1"
+            value={scene.ambient ?? 50}
+            onChange={(e) => updateScene({ ambient: Number(e.target.value) })} />
+          <span className="w-12 shrink-0 text-right font-mono text-[12px] font-semibold">
+            {(scene.ambient ?? 50).toFixed(scene.ambient != null && scene.ambient % 1 ? 1 : 0)}%
+          </span>
+        </div>
+        <div className="mt-1 flex gap-1.5" role="group" aria-label="Ambient brightness presets">
+          {[2.5, 10, 25, 50].map((v) => (
+            <button key={v} type="button" disabled={!canEdit}
+              aria-pressed={scene.houseLights && (scene.ambient ?? 50) === v}
+              aria-label={`Ambient brightness ${v} percent`}
+              className={`rounded-[3px] px-2.5 py-1 font-mono text-[11.5px] font-bold ring-1 disabled:opacity-45 ${scene.houseLights && (scene.ambient ?? 50) === v
+                ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+                : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+              onClick={() => updateScene({ houseLights: true, ambient: v })}>{v}%</button>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-4 border-t border-[var(--border)] pt-3">
+        {toggleRow("Auto face aim",
+          subject ? `Every light tracks ${subject.label}'s face as blocking moves.`
+            : "Every light tracks the lead actor's face.",
+          !!scene.autoFaceAim, toggleAutoFaceAim, "Toggle auto face aim")}
+        <div className="mt-2 flex items-center gap-2">
+          <label htmlFor="all-light-dist" className="w-24 shrink-0 text-[12.5px] font-medium text-[var(--dim)]">
+            Distance of all lights
+          </label>
+          <input id="all-light-dist" type="range" min={0.5} max={6} step={0.1}
+            disabled={!canEdit || !subject || lights.length === 0}
+            aria-label="Distance of all lights in metres" className="min-w-0 flex-1"
+            value={Math.min(6, Math.max(0.5, avgLightDistM || 2.4))}
+            onChange={(e) => setAllLightDistance(Number(e.target.value))} />
+          <span className="w-12 shrink-0 text-right font-mono text-[12px] font-semibold">
+            {lights.length ? `${avgLightDistM.toFixed(1)} m` : "—"}
+          </span>
+        </div>
+        <p className="mt-1 text-[11.5px] leading-snug text-[var(--dim)]">
+          Scales every light toward / away from the actor, direction kept —
+          inverse-square law does the exposure change.
+        </p>
+      </div>
+
+      <div className={`${panelTitle} mt-5`}>Lighting presets</div>
+      <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Lighting presets">
+        {["Rembrandt", "Butterfly", "Loop", "Split", "Three-Point"].map((preset) => (
+          <button key={preset} type="button" disabled={!canEdit}
+            aria-label={`Apply ${preset} lighting preset`}
+            className="rounded-[3px] bg-[var(--accent-soft)] px-3 py-1.5 text-[12.5px] font-bold text-[var(--accent)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] hover:bg-[#fbe3ba] disabled:opacity-45"
+            onClick={() => applyLightPreset(preset)}>{preset}</button>
+        ))}
+        <button type="button" className={`${btn} !px-1`} onClick={() => setModal("recipes")}>
+          Recipe library →</button>
+      </div>
+      <p className="mt-4 text-[11.5px] leading-snug text-[var(--dim)]">
+        Lighting is Chapter 1 FR-03; gels, flash stops, A/B setups and this
+        modifier list are the Lighting Lab extension. Select any light for
+        role, motivation, power in stops and position sliders.
+      </p>
+    </div>
+  );
+  const looksPanel = (
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 pb-4 pt-3.5">
+      <div className={panelTitle}>Cinematic Looks</div>
+      <p className="mt-1.5 text-[12px] leading-snug text-[var(--dim)]">
+        One click re-rigs key / fill / rim, gels, atmosphere and grade around
+        {" "}{subject ? subject.label : "your actor"} — in any location.
+        <span className="font-semibold text-[var(--accent)]"> Future Scope demo.</span>
+      </p>
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        <div className="flex overflow-hidden rounded-[3px] bg-[var(--surface2)] p-1" role="group" aria-label="Lighting setup A or B">
+          {(["A", "B"] as const).map((slot) => (
+            <button key={slot} type="button" aria-pressed={activeSlot === slot} disabled={!canEdit}
+              aria-label={`Switch to lighting setup ${slot}`}
+              className={`rounded-[3px] px-4 py-1.5 font-mono text-[13px] font-bold disabled:opacity-45 ${activeSlot === slot
+                ? "bg-[#96450a] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+              onClick={() => switchSlot(slot)}>{slot}{activeSlot === slot ? " · live" : ""}</button>
+          ))}
+        </div>
+        <button type="button" className={btn} disabled={!canEdit}
+          aria-label={`Copy setup ${activeSlot} over setup ${activeSlot === "A" ? "B" : "A"}`}
+          onClick={copySlotToOther}>Copy {activeSlot} → {activeSlot === "A" ? "B" : "A"}</button>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-2" role="group" aria-label="Cinematic looks presets">
+        {CINE_LOOKS.map((look) => (
+          <button key={look.id} type="button" disabled={!canEdit}
+            aria-pressed={scene.lookId === look.id}
+            aria-label={`Apply ${look.name} cinematic look`}
+            className={`card-lift overflow-hidden rounded-[4px] border text-left disabled:opacity-45 ${scene.lookId === look.id
+              ? "border-[#96450a] ring-2 ring-[#96450a]/50"
+              : "border-[var(--border)] hover:border-[var(--border-strong)]"}`}
+            onClick={() => applyLook(look)}>
+            <span aria-hidden className="relative block h-16 overflow-hidden"
+              style={{ background: `color-mix(in srgb, ${look.tint} 62%, #241a0c)` }}>
+              {look.lights.map((ll, i) => (
+                <span key={i} className="absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#fff3cf] shadow-[0_0_8px_3px_rgba(255,233,176,0.55)]"
+                  style={{ left: `${50 + ll.dx * 4.2}%`, top: `${52 + ll.dy * 4.2}%` }} />
+              ))}
+              <span className="absolute left-1/2 top-[38%] h-5 w-5 -translate-x-1/2 rounded-full bg-[#171310]/85" />
+              <span className="absolute bottom-0 left-1/2 h-6 w-10 -translate-x-1/2 rounded-t-full bg-[#171310]/85" />
+              <span className="absolute bottom-1 right-1 rounded-[2px] bg-black/60 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fff7e8]">
+                {look.lights.length} lights
+              </span>
+              {scene.lookId === look.id && (
+                <span className="absolute left-1 top-1 rounded-[2px] bg-[#96450a] px-1.5 py-0.5 text-[10px] font-bold text-[#fff7e8]">Applied</span>
+              )}
+            </span>
+            <span className="block bg-[var(--surface)] px-2.5 py-2">
+              <span className="block text-[12.5px] font-bold leading-tight">{look.name}</span>
+              <span className="mt-0.5 block text-[11px] leading-snug text-[var(--dim)]">{look.desc}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+      {scene.lookId && (
+        <button type="button" className={`${btn} mt-2 !px-0`} disabled={!canEdit}
+          aria-label="Clear the cinematic look grade"
+          onClick={() => updateScene({ lookId: "" })}>Clear look grade</button>
+      )}
+
+      <div className={`${panelTitle} mt-5`}>My looks</div>
+      <div className="mt-2 flex gap-1.5">
+        <input aria-label="Name for the look to save" placeholder="Name this setup…"
+          className="min-w-0 flex-1" value={savedLookName} maxLength={60}
+          onChange={(e) => setSavedLookName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") saveMyLook(); }} />
+        <button type="button" disabled={!canEdit} aria-label="Save current lighting setup as my look"
+          className="shrink-0 rounded-[3px] bg-[#96450a] px-3.5 py-2 text-[12.5px] font-bold text-[#fff7e8] hover:bg-[#7e3a08] disabled:opacity-45"
+          onClick={saveMyLook}>Save look</button>
+      </div>
+      {(scene.savedLooks ?? []).length === 0 ? (
+        <p className="mt-2 text-[12.5px] leading-snug text-[var(--dim)]">
+          No saved looks yet. Rig a setup you love — lights, gels, atmosphere,
+          clock — and save it here to re-apply in one click.
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-1.5">
+          {(scene.savedLooks ?? []).map((look) => (
+            <li key={look.id} className="flex items-center gap-2 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2">
+              <span aria-hidden className="h-8 w-8 shrink-0 rounded-[3px] ring-1 ring-black/25"
+                style={{ background: `color-mix(in srgb, ${look.tint} 62%, #241a0c)` }} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13px] font-bold">{look.name}</span>
+                <span className="block truncate text-[11px] text-[var(--dim)]">{look.desc}</span>
+              </span>
+              <button type="button" disabled={!canEdit}
+                aria-label={`Apply saved look ${look.name}`}
+                className="shrink-0 rounded-[3px] bg-[var(--accent-soft)] px-3 py-1.5 text-[12px] font-bold text-[var(--accent)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] hover:bg-[#fbe3ba] disabled:opacity-45"
+                onClick={() => applySavedLook(look)}>Apply</button>
+              <button type="button" disabled={!canEdit}
+                aria-label={`Delete saved look ${look.name}`}
+                className="shrink-0 px-1 text-[var(--dim)] hover:text-red-600 disabled:opacity-45"
+                onClick={() => deleteSavedLook(look.id)}>✕</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-4 text-[11.5px] leading-snug text-[var(--dim)]">
+        A/B slots keep two full rigs over the same set — switch instantly and
+        compare in the Frame. Saved looks travel with the scene file.
+      </p>
+    </div>
+  );
+  const sceneControls = (
+    <div className="border-b border-[var(--border)] px-3.5 pb-4 pt-3.5">
+      <div className={panelTitle}>Location · any place</div>
+      <p className="mt-1.5 text-[12px] leading-snug text-[var(--dim)]">
+        Cinema happens everywhere — not just a photoshoot studio.
+        <span className="font-semibold text-[var(--accent)]"> {curEnv.label}:</span> {curEnv.motivated}
+        <span className="font-semibold"> Future Scope demo.</span>
+      </p>
+      <div className="mt-2.5 grid grid-cols-2 gap-1.5" role="group" aria-label="Cinematic environments">
+        {ENVIRONMENTS.map((e) => (
+          <button key={e.id} type="button" disabled={!canEdit} aria-pressed={curEnv.id === e.id}
+            aria-label={`Switch environment to ${e.label}`}
+            title={`${e.label} — ${e.desc}`}
+            className={`rounded-[3px] px-2.5 py-2 text-left ring-1 transition-colors disabled:opacity-45 ${curEnv.id === e.id
+              ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+              : "bg-[var(--surface2)] text-[var(--text)] ring-[var(--border)] hover:ring-[var(--border-strong)]"}`}
+            onClick={() => applyEnvironment(e)}>
+            <span className="block text-[12.5px] font-bold leading-tight">{e.label}</span>
+            <span className={`mt-0.5 block text-[10.5px] leading-snug ${curEnv.id === e.id ? "text-[#e8dcc2]" : "text-[var(--dim)]"}`}>{e.desc}</span>
+          </button>
+        ))}
+      </div>
+      <div className="mt-3">
+        <div className="flex items-baseline justify-between">
+          <label htmlFor="scene-tod-hour" className="text-[13px] font-bold">Time of day</label>
+          <span className="font-mono text-[12px] font-semibold">{hourLabel(scene.todHour ?? curEnv.hour)} · {scene.timeOfDay}</span>
+        </div>
+        <input id="scene-tod-hour" type="range" min={0} max={24} step={0.25} disabled={!canEdit}
+          aria-label="Time of day in hours" className="w-full"
+          value={scene.todHour ?? curEnv.hour}
+          onChange={(ev) => {
+            const h = Number(ev.target.value);
+            const tod = todFromHour(h);
+            updateScene({ todHour: h, timeOfDay: tod,
+              sunHeight: Math.round(clampN(Math.sin((h - 6) / 12 * Math.PI) * 62, 2, 68)),
+              sunIntensity: tod === "Night" ? 0 : tod === "Golden Hour" ? 88 : tod === "Dusk" ? 34 : 86 });
+          }} />
+        <div className="flex justify-between font-mono text-[10.5px] text-[var(--dim)]">
+          <span>12 AM</span><span>sunrise</span><span>noon</span><span>golden</span><span>midnight</span>
+        </div>
+      </div>
+      <div className="mt-2 space-y-1">
+        {([["fog", "Fog / haze"], ["rain", "Rain"], ["dust", "Dust in the air"]] as const).map(([key, label]) => (
+          <div key={key} className="flex items-center gap-2">
+            <label htmlFor={`scene-atmo-${key}`} className="w-24 shrink-0 text-[12.5px] font-medium text-[var(--dim)]">{label}</label>
+            <input id={`scene-atmo-${key}`} type="range" min={0} max={100} step={1} disabled={!canEdit}
+              aria-label={`${label} amount`} className="min-w-0 flex-1"
+              value={scene[key] ?? 0}
+              onChange={(ev) => updateScene({ [key]: Number(ev.target.value) })} />
+            <span className="w-10 shrink-0 text-right font-mono text-[12px] font-semibold">{scene[key] ?? 0}%</span>
+          </div>
+        ))}
+      </div>
+      <div className={`${panelTitle} mt-4`}>Location size &amp; backdrop</div>
+      <div className="mt-2 grid grid-cols-3 gap-2 text-[12px] font-medium">
+        <label>Length m<input aria-label="Location length in metres, 2 to 30" type="number" min={2} max={30} step={0.1} className="mt-0.5 w-full"
+          value={+ftToM(scene.roomL).toFixed(1)} onChange={(e) => updateScene({ roomL: mToFt(Math.min(30, Math.max(2, Number(e.target.value) || 2))) })} /></label>
+        <label>Width m<input aria-label="Location width in metres, 2 to 30" type="number" min={2} max={30} step={0.1} className="mt-0.5 w-full"
+          value={+ftToM(scene.roomW).toFixed(1)} onChange={(e) => updateScene({ roomW: mToFt(Math.min(30, Math.max(2, Number(e.target.value) || 2))) })} /></label>
+        <label>Height m<input aria-label="Location height in metres, 2 to 6" type="number" min={2} max={6} step={0.1} className="mt-0.5 w-full"
+          value={+ftToM(scene.roomH).toFixed(1)} onChange={(e) => updateScene({ roomH: mToFt(Math.min(6, Math.max(2, Number(e.target.value) || 2))) })} /></label>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px] font-medium">
+        <label className="flex items-center gap-2">Backdrop / wall
+          <input aria-label="Backdrop wall colour" type="color" value={scene.wallColor}
+            className="h-8 w-14 cursor-pointer rounded bg-transparent"
+            onChange={(e) => updateScene({ wallColor: e.target.value })} /></label>
+        <label className="flex items-center gap-2">Floor
+          <select aria-label="Floor finish" value={scene.floor}
+            onChange={(e) => updateScene({ floor: e.target.value })}>
+            {["Wood Planks", "Concrete", "Asphalt / Street", "Grass", "Forest Floor", "Sand", "Stage Boards", "Tile"].map((f) => <option key={f}>{f}</option>)}
+          </select></label>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" aria-label="Show ceiling in frame" checked={scene.ceiling}
+            onChange={(e) => updateScene({ ceiling: e.target.checked })} /> Ceiling
+        </label>
+      </div>
+      <div className={`${panelTitle} mt-4`}>Actor blocking</div>
+      {cast.length === 0 ? (
+        <p className="mt-1.5 text-[12.5px] leading-snug text-[var(--dim)]">
+          Add an actor from the catalog below — then block the beat here.
+        </p>
+      ) : (<>
+        <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Blocking actor">
+          {cast.map((c) => (
+            <button key={c.id} type="button" aria-pressed={blockingTarget?.id === c.id}
+              aria-label={`Block ${c.label}`}
+              className={`rounded-[3px] px-2.5 py-1.5 text-[12px] font-bold ring-1 ${blockingTarget?.id === c.id
+                ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+                : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+              onClick={() => setSelectedId(c.id)}>{c.label}</button>
+          ))}
+        </div>
+        <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label="Actor blocking actions">
+          {BLOCKING_ACTIONS.map((action) => (
+            <button key={action.label} type="button" disabled={!canEdit}
+              aria-pressed={blockingTarget?.pose === action.pose && action.label !== "Over-shoulder" && action.label !== "Hero standing"
+                ? true : blockingTarget?.pose === action.pose && action.label === "Hero standing"}
+              aria-label={`Blocking action ${action.label} for ${blockingTarget?.label ?? "actor"}`}
+              title={action.hint}
+              className={`rounded-[3px] px-2.5 py-2 text-left ring-1 disabled:opacity-45 ${blockingTarget?.pose === action.pose
+                ? "bg-[var(--accent-soft)] text-[var(--text)] ring-[color-mix(in_srgb,var(--accent-bright)_45%,transparent)]"
+                : "bg-[var(--surface)] text-[var(--text)] ring-[var(--border)] hover:ring-[var(--border-strong)]"}`}
+              onClick={() => applyBlockingAction(action)}>
+              <span className="block text-[12.5px] font-bold leading-tight">{action.label}</span>
+              <span className="mt-0.5 block text-[10.5px] leading-snug text-[var(--dim)]">{action.hint}</span>
+            </button>
+          ))}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <button type="button" disabled={!canEdit} aria-label="Face the preview camera"
+            className="rounded-[3px] bg-[var(--surface2)] px-3 py-1.5 text-[12px] font-bold ring-1 ring-[var(--border)] hover:ring-[var(--border-strong)] disabled:opacity-45"
+            onClick={() => faceTarget("camera")}>Face camera</button>
+          <button type="button" disabled={!canEdit} aria-label="Face the scene partner"
+            className="rounded-[3px] bg-[var(--surface2)] px-3 py-1.5 text-[12px] font-bold ring-1 ring-[var(--border)] hover:ring-[var(--border-strong)] disabled:opacity-45"
+            onClick={() => faceTarget("partner")}>Face partner</button>
+          <label className="flex cursor-pointer items-center gap-2 px-1 text-[12.5px] font-medium">
+            <input type="checkbox" aria-label="Show 180 degree line" checked={scene.showAxis}
+              onChange={(e) => updateScene({ showAxis: e.target.checked })} /> 180° line
+          </label>
+        </div>
+        <p className="mt-1.5 text-[11.5px] leading-snug text-[var(--dim)]">
+          Tape T-marks sit under every actor on the plan — keep cameras on one
+          side of the 180° axis between the first two cast members.
+        </p>
+      </>)}
+    </div>
+  );
 
   /* Presentation script — the POINT first, features as evidence.
      Narrative: title → problem → users → solution → scope → live demo
@@ -8140,7 +9123,7 @@ export function App() {
                     <span aria-hidden className="h-3 w-3 rounded-[2px] ring-1 ring-black/25" style={{ background: look.tint }} />
                     {look.name}</span>
                 ))}
-                <span className="text-[12px] text-[var(--dim)]">— apply them in the Studio tab, on any location.</span>
+                <span className="text-[12px] text-[var(--dim)]">— apply them in the Looks panel, on any location.</span>
               </div>
             </section>
 
@@ -8601,13 +9584,30 @@ export function App() {
       <div className="studio-main flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         style={{ "--left-col": leftOpen ? `${leftW}px` : "0px", "--right-col": rightOpen ? `${rightW}px` : "0px", "--left-grip": leftOpen ? "6px" : "0px", "--right-grip": rightOpen ? "6px" : "0px" } as CSSProperties}>
 
-        {/* library — sticky search + chips, card rows */}
-        <aside aria-label="Library" data-col="1" data-open={leftOpen}
+        {/* left pro-editor panel — Lighting / Scene / Looks tabs.
+            Scene carries location, blocking and the Chapter 1 catalog. */}
+        <aside aria-label="Lighting, scene and looks" data-col="1" data-open={leftOpen}
           className={`${mobilePanel === "library" ? "flex" : "hidden"} ss-panel-l min-h-0 flex-1 flex-col border-r border-[var(--border)] bg-[var(--surface)] lg:flex lg:flex-none`}>
+          <div className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-3 pb-2.5 pt-3">
+            <div className="flex rounded-[3px] border border-[var(--border)] bg-[var(--surface2)] p-1" role="tablist" aria-label="Editor panels">
+              {([["lighting", "Lighting"], ["scene", "Scene"], ["looks", "Looks"]] as const).map(([t, label]) => (
+                <button key={t} type="button" role="tab" aria-selected={leftTab === t}
+                  aria-label={`${label} panel`}
+                  className={`flex-1 rounded-[3px] px-2 py-2 text-[13px] font-bold transition-colors ${leftTab === t
+                    ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                  onClick={() => setLeftTab(t)}>{label}</button>
+              ))}
+            </div>
+          </div>
+          {leftTab === "lighting" && lightingPanel}
+          {leftTab === "looks" && looksPanel}
+          {leftTab === "scene" && (
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {sceneControls}
           <div className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--surface)] px-3.5 pb-3 pt-4">
             <div className="mb-2.5 flex items-baseline justify-between">
-              <h2 className="font-display text-[16px] tracking-[0.05em]">Catalog</h2>
-              <span className="text-[11px] font-semibold text-[var(--dim)]">Click or drag to add</span>
+              <h2 className="font-display text-[16px] tracking-[0.05em]">Add to set</h2>
+              <span className="text-[11px] font-semibold text-[var(--dim)]">Catalog · click or drag</span>
             </div>
             <div className="relative">
               <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--faint)]">
@@ -8722,6 +9722,8 @@ export function App() {
               )}
             </div>
           </div>
+          </div>
+          )}
           <div className="shrink-0 border-t border-[var(--border)] bg-[var(--surface2)]/50 px-3 py-2.5">
             <button type="button" aria-expanded={planListOpen}
               className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-[12.5px] font-bold text-[var(--dim)] hover:bg-[var(--surface)] hover:text-[var(--text)]"
@@ -8758,10 +9760,11 @@ export function App() {
           className="panel-resizer hidden lg:block" hidden={!leftOpen}
           onPointerDown={startPanelResize("left")} onDoubleClick={() => setLeftW(248)} />
 
-        {/* plan — blueprint canvas, floating tools */}
-        <section aria-label="Floor plan" data-col="3" className={`${mobilePanel === "plan" ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col p-2.5 lg:flex lg:p-3.5 lg:pl-2`}>
+        {/* center viewport — Plan / 3D / Frame, pro-editor style */}
+        <section aria-label="Viewport — plan, 3D and frame" data-col="3" className={`${mobilePanel === "plan" ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col p-2.5 lg:flex lg:p-3.5 lg:pl-2`}>
+          <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
           {/* Cinematic location picker — any place, not just a studio */}
-          <div className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="group" aria-label="Cinematic environment — choose a location">
+          <div className="order-1 flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] lg:order-3 lg:basis-full [&::-webkit-scrollbar]:hidden" role="group" aria-label="Cinematic environment — choose a location">
             <span className="shrink-0 font-mono text-[10.5px] font-bold uppercase tracking-[0.14em] text-[var(--accent)]">
               Location<span className="ml-1 hidden font-semibold normal-case tracking-normal text-[var(--dim)] xl:inline">· Future Scope</span>
             </span>
@@ -8774,8 +9777,19 @@ export function App() {
                   : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
                 onClick={() => applyEnvironment(e)}>{e.short}</button>
             ))}
-            <span className="ml-1 hidden shrink-0 text-[11.5px] font-medium text-[var(--dim)] 2xl:block">{curEnv.motivated}</span>
           </div>
+          <span className="order-2 ml-auto hidden min-w-0 truncate text-[11.5px] font-medium text-[var(--dim)] xl:block">{curEnv.motivated}</span>
+          <div className="order-2 flex shrink-0 rounded-[3px] border border-[var(--border)] bg-[var(--surface2)] p-1 lg:order-1" role="tablist" aria-label="Viewport">
+            {([["plan", "Plan"], ["3d", "3D"], ["frame", "Frame"]] as const).map(([v, label]) => (
+              <button key={v} type="button" role="tab" aria-selected={viewport === v}
+                aria-label={`${label} viewport`}
+                className={`rounded-[3px] px-3 py-1.5 text-[12.5px] font-bold transition-colors sm:px-4 ${viewport === v
+                  ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                onClick={() => setViewport(v)}>{label}</button>
+            ))}
+          </div>
+          </div>
+          {viewport === "plan" && (
           <div className="relative min-h-0 flex-1 overflow-hidden rounded-[4px] ring-1 ring-[#d5c8a9]"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
@@ -8940,7 +9954,7 @@ export function App() {
                 <rect x={-scene.roomL / 2} y={-scene.roomW / 2} width={scene.roomL} height={scene.roomW} rx="0.35"
                   fill="#fff2cf"
                   opacity={Math.min(0.17, activeLights.reduce((a, l) => a + l.power * lightPower01(l), 0) / 5200
-                    + (scene.houseLights ? 0.05 : 0))} />
+                    + ambient01(scene) * 0.1)} />
               </g>
               {sortedItems.map((it) => (
                 <g key={it.id} className="plan-item" onPointerDown={(e) => onItemDown(e, it)}>
@@ -9076,6 +10090,93 @@ export function App() {
               </div>
             )}
           </div>
+          )}
+          {viewport === "3d" && (
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              <Orbit3DMemo items={renderedItems} scene={scene} tall movingIds={movingIds}
+                selectedId={selectedId}
+                onSelect={(id) => {
+                  setSelectedId(id);
+                  const it = items.find((i) => i.id === id);
+                  if (it?.kind === "camera") setVfCamId(id);
+                }}
+                onMoveStart={(id) => pushHistory(`Move ${items.find((i) => i.id === id)?.label ?? "item"} in 3D`)}
+                onMoveItem={(id, x, y, height) => updateItem(id,
+                  height != null ? { x, y, height } : { x, y })}
+                onShotSize={applyShotSize} />
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-[12.5px]">
+                <span className="font-bold">{curEnv.label} · {hourLabel(scene.todHour ?? curEnv.hour)}
+                  {lookById(scene.lookId) ? ` · ${lookById(scene.lookId)!.name} look` : ""}</span>
+                <span className="text-[var(--dim)]">
+                  {selected
+                    ? `${selected.label} selected — drag the X / Y / Z gizmo arrows to move it, dashed lines show aim to ${subject ? subject.label : "the actor"}.`
+                    : "Click any object to select it — the gizmo, aim lines and inspector follow."}
+                </span>
+                <span className="ml-auto font-mono text-[11px] font-semibold text-[var(--accent)]">
+                  3D preview · Future Scope demo
+                </span>
+              </div>
+            </div>
+          )}
+          {viewport === "frame" && (
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              <div className="overflow-hidden rounded-[4px] bg-[#171310] p-3 ring-1 ring-[#453a26] sm:p-4">
+                <div className="flex flex-wrap items-center gap-2 pb-3">
+                  <span className="font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-[#f5b95e]">
+                    Frame · {vfCam ? vfCam.label : "no camera"}
+                  </span>
+                  <span className="text-[12px] font-medium text-[#e8dcc2]">
+                    {curEnv.label} · {hourLabel(scene.todHour ?? curEnv.hour)} · {scene.aspect ?? "16:9"}
+                    {lookById(scene.lookId) ? ` · ${lookById(scene.lookId)!.name} look` : ""}
+                  </span>
+                  <select aria-label="Frame camera" className="ml-auto max-w-[190px] !rounded-[3px] font-semibold"
+                    value={vfCam?.id ?? ""} onChange={(e) => { setVfCamId(e.target.value); setSelectedId(e.target.value); }}>
+                    {cameras.length === 0 && <option value="">No cameras</option>}
+                    {cameras.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                  </select>
+                </div>
+                <div className="relative overflow-hidden rounded-[3px] bg-black ring-1 ring-black/50">
+                  <span aria-label={`Lighting setup ${activeSlot} active`}
+                    className="absolute left-2.5 top-2.5 z-10 rounded-[3px] bg-[#2c2618]/90 px-2.5 py-1 font-mono text-[11px] font-bold tracking-[0.12em] text-[#eec27a] ring-1 ring-[#f5b95e]/50">
+                    SETUP {activeSlot}{anySolo ? " · SOLO" : ""}
+                  </span>
+                  <ViewfinderMemo cam={vfCam ? (renderedItems.find((i) => i.id === vfCam.id) ?? vfCam) : null}
+                    items={renderedItems} scene={scene} dof={dof} guides={guides} grain={grain}
+                    exposure={vfCam ? exposureStops(vfCam) : undefined} movingIds={movingIds} />
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-3">
+                  <span className="text-[11px] font-bold uppercase tracking-[0.1em] text-[#cbbd9c]">Aspect</span>
+                  <div className="flex overflow-hidden rounded-[3px] bg-[#2a2216] p-0.5 ring-1 ring-[#453a26]" role="group" aria-label="Aspect ratio frame guides in frame viewport">
+                    {ASPECTS.map((a) => (
+                      <button key={a} type="button" disabled={!canEdit} aria-pressed={(scene.aspect ?? "16:9") === a}
+                        aria-label={`Frame aspect ratio ${a} in frame viewport`}
+                        className={`rounded-[3px] px-2.5 py-1.5 font-mono text-[12px] font-bold disabled:opacity-45 ${(scene.aspect ?? "16:9") === a
+                          ? "bg-[#96450a] text-[#fff7e8]" : "text-[#cbbd9c] hover:text-[#fff7e8]"}`}
+                        onClick={() => updateScene({ aspect: a })}>{a}</button>
+                    ))}
+                  </div>
+                  <span className="text-[11px] font-bold uppercase tracking-[0.1em] text-[#cbbd9c]">Shot</span>
+                  <div className="flex overflow-hidden rounded-[3px] bg-[#2a2216] p-0.5 ring-1 ring-[#453a26]" role="group" aria-label="Shot size presets in frame viewport">
+                    {SHOT_SIZES.map(([code, name, ratio, focal, height]) => (
+                      <button key={code} type="button" disabled={!canEdit || !vfCam || !subject}
+                        aria-label={`Frame a ${name.toLowerCase()} (${code}) in frame viewport`}
+                        title={`${name} — reframes the camera on ${subject ? subject.label : "the actor"}`}
+                        className="rounded-[3px] px-2.5 py-1.5 font-mono text-[12px] font-bold text-[#cbbd9c] hover:bg-[#372c1b] hover:text-[#fff7e8] disabled:opacity-40"
+                        onClick={() => applyShotSize(code, ratio, focal, height)}>{code}</button>
+                    ))}
+                  </div>
+                  <button type="button" className="ml-auto rounded-[3px] bg-[#96450a] px-3.5 py-2 text-[12.5px] font-bold text-[#fff7e8] hover:bg-[#7e3a08]"
+                    aria-label="Export camera frame as PNG from frame viewport" onClick={exportFramePNG}>
+                    Frame PNG ↓</button>
+                </div>
+              </div>
+              <p className="px-1 pt-2 text-[12px] leading-snug text-[var(--dim)]">
+                Through the lens of {vfCam ? vfCam.label : "your camera"} — aspect guides,
+                shot sizes ECU–EWS, gels and atmosphere all read live. The inspector
+                keeps the same preview while you edit.
+              </p>
+            </div>
+          )}
         </section>
 
         {/* right rail */}
@@ -9435,6 +10536,24 @@ export function App() {
                     const flashStops = selected.flashStops ?? 2;
                     const effK = effTempK(selected);
                     const mutedBySolo = anySolo && !selected.solo;
+                    const role = inferRole(selected);
+                    const powerStops = mode === "flash" ? -flashStops
+                      : selected.intensity > 0 ? Math.log2(selected.intensity / 100) : -8;
+                    /* Polar position around the actor: Direction 0° is the
+                       camera side, ±90° is side light, 180° is backlight. */
+                    const dirDeg = subject
+                      ? Math.round(Math.atan2(selected.x - subject.x, selected.y - subject.y) / D2R) : 0;
+                    const floorDistFt = subject ? dist(selected, subject) : 0;
+                    const dzFt = selected.height - (subject ? Math.min(subject.height, 5.7) * 0.92 : 5);
+                    const toFaceM = ftToM(Math.hypot(floorDistFt, dzFt));
+                    const setLightPolar = (dir: number, distFt: number) => {
+                      if (!subject) return;
+                      const a = dir * D2R;
+                      const nx = subject.x + Math.sin(a) * distFt;
+                      const ny = subject.y + Math.cos(a) * distFt;
+                      updateItem(selected.id, { x: nx, y: ny,
+                        rot: Math.round(bearing(nx, ny, subject.x, subject.y)) });
+                    };
                     return (
                     <div className="mt-3.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5 text-[12.5px] font-medium">
                       <div className={`${panelTitle} mb-2`}>Light — real model</div>
@@ -9451,8 +10570,24 @@ export function App() {
                       <label className="mt-3 block">Modifier
                         <select aria-label="Light modifier" className="mt-0.5 w-full" value={selected.modifier ?? "bare"}
                           onChange={(e) => updateItem(selected.id, { modifier: e.target.value })}>
-                          {[...def.modifiers, ...["flag", "negative", "diffusion", "bounce"].filter((m) => !def.modifiers.includes(m))].map((m) => <option key={m} value={m}>{MODIFIERS[m]!.label} — {MODIFIERS[m]!.note}</option>)}
+                          {[...def.modifiers, ...["beauty", "stripbox", "octabox", "umbrella", "snoot", "flag", "negative", "diffusion", "bounce"].filter((m) => !def.modifiers.includes(m))].map((m) => <option key={m} value={m}>{MODIFIERS[m]!.label} — {MODIFIERS[m]!.note}</option>)}
                         </select></label>
+                      <div className="mt-3 grid grid-cols-[110px_1fr] items-end gap-2">
+                        <label className="block">Role
+                          <select aria-label="Light role" className="mt-0.5 w-full" value={role}
+                            onChange={(e) => updateItem(selected.id, { role: e.target.value })}>
+                            {LIGHT_ROLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                          </select></label>
+                        <label className="block">Motivation
+                          <input aria-label="Light motivation note" className="mt-0.5 w-full"
+                            placeholder={MOTIVATION_DEFAULT[role]}
+                            value={selected.motivation ?? ""}
+                            onChange={(e) => updateItem(selected.id, { motivation: e.target.value })} /></label>
+                      </div>
+                      <p className="mt-1 text-[11.5px] font-normal leading-snug text-[var(--dim)]">
+                        Why this source exists in {envById(scene.environment).label.toLowerCase()} —
+                        {" "}{envById(scene.environment).motivated}
+                      </p>
                       <div className={`${panelTitle} mt-4 !text-[var(--dim)]`}>Lighting Lab · setup {activeSlot}</div>
                       <div className="mt-1.5 flex rounded-[3px] bg-[var(--surface2)] p-1" role="group" aria-label="Light mode">
                         {([["continuous", "Continuous"], ["flash", "Flash"]] as const).map(([v, l]) => (
@@ -9488,6 +10623,22 @@ export function App() {
                           {selected.lightOff ? "This light is off — it adds no lux until turned on."
                             : "Muted by solo — another light is soloed, so this one is not contributing."}
                         </p>)}
+                      <label htmlFor="d-power-stops" className="mt-3 block">
+                        Power — {powerStops.toFixed(1)} stops
+                        <span className="font-normal text-[var(--dim)]"> · {flashLabel(-powerStops)} of full · {mode}</span>
+                      </label>
+                      <input id="d-power-stops" type="range" min={-8} max={0} step={1 / 3}
+                        value={Math.max(-8, powerStops)} className="w-full"
+                        aria-label="Light power in stops"
+                        onChange={(e) => {
+                          const st = -Number(e.target.value);
+                          updateItem(selected.id, mode === "flash"
+                            ? { flashStops: st, intensity: Math.round(100 * Math.pow(2, -st)) }
+                            : { intensity: Math.round(100 * Math.pow(2, -st)) });
+                        }} />
+                      <div className="flex justify-between font-mono text-[11px] text-[var(--dim)]">
+                        <span>−8 · 1/256</span><span>−4 · 1/16</span><span>−1 · half</span><span>0 · full</span>
+                      </div>
                       {mode === "continuous" ? (<>
                       <label htmlFor="d-int" className="mt-3 block">Intensity (dimmer) — {selected.intensity}%
                         <span className="font-normal text-[var(--dim)]"> ({selected.intensity === 0 ? "off" : `${stopsFromFull.toFixed(1)} stops from full`})</span></label>
@@ -9530,23 +10681,22 @@ export function App() {
                             : " — none fitted"}
                         </span>
                       </div>
-                      <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="Colour gel">
+                      <div className="mt-2 grid grid-cols-4 gap-1.5 sm:grid-cols-7" role="group" aria-label="Colour gel">
                         <button type="button" aria-pressed={!gel} disabled={!canEdit}
-                          aria-label="No gel"
-                          className={`rounded-[3px] px-2.5 py-1.5 text-[12px] font-bold ring-1 disabled:opacity-45 ${!gel
-                            ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
-                            : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
-                          onClick={() => updateItem(selected.id, { gel: undefined })}>None</button>
+                          aria-label="No gel" title="No gel fitted"
+                          className="flex flex-col items-center gap-1 rounded-[3px] px-1 py-1.5 disabled:opacity-45"
+                          onClick={() => updateItem(selected.id, { gel: undefined })}>
+                          <span aria-hidden className={`grid h-8 w-8 place-items-center rounded-full bg-[var(--surface2)] text-[13px] font-bold text-[var(--dim)] ring-2 ring-offset-1 ${!gel ? "ring-[#96450a]" : "ring-black/15"}`}>∅</span>
+                          <span className="text-[10.5px] font-bold leading-none">None</span>
+                        </button>
                         {GELS.map((g) => (
                           <button key={g.id} type="button" aria-pressed={gel?.id === g.id} disabled={!canEdit}
                             aria-label={`Gel ${g.label}`} title={g.label}
-                            className={`flex items-center gap-1.5 rounded-[3px] px-2 py-1.5 text-[12px] font-bold ring-1 disabled:opacity-45 ${gel?.id === g.id
-                              ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
-                              : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                            className="flex flex-col items-center gap-1 rounded-[3px] px-1 py-1.5 disabled:opacity-45"
                             onClick={() => updateItem(selected.id, { gel: g.id })}>
-                            <span aria-hidden className="h-3.5 w-3.5 shrink-0 rounded-[2px] ring-1 ring-black/25"
+                            <span aria-hidden className={`h-8 w-8 rounded-full ring-2 ring-offset-1 ${gel?.id === g.id ? "ring-[#96450a]" : "ring-black/15"}`}
                               style={{ background: g.color }} />
-                            {g.short}
+                            <span className="text-[10.5px] font-bold leading-none">{g.short}</span>
                           </button>
                         ))}
                       </div>
@@ -9554,9 +10704,57 @@ export function App() {
                         <span className="font-normal text-[var(--dim)]"> · beam {lightBeamDeg(selected)}°</span></label>
                       <input id="d-angle" type="range" min={0} max={359} step={5} value={selected.rot} className="w-full"
                         aria-label="Light angle in degrees" onChange={(e) => updateItem(selected.id, { rot: Number(e.target.value) })} />
-                      <label htmlFor="d-light-height" className="mt-2 block">Stand height — {selected.height.toFixed(1)} ft</label>
+                      <div className={`${panelTitle} mt-4 !text-[var(--dim)]`}>Position{subject ? ` · around ${subject.label}` : ""}</div>
+                      {subject ? (<>
+                      <label htmlFor="d-direction" className="mt-2 block">
+                        Direction — {dirDeg}°
+                        <span className="font-normal text-[var(--dim)]">
+                          {" "}({Math.abs(dirDeg) < 25 ? "front / camera side" : Math.abs(dirDeg) > 155 ? "backlight"
+                            : Math.abs(dirDeg) > 65 && Math.abs(dirDeg) < 115 ? "side light" : dirDeg < 0 ? "front-left" : "front-right"})
+                        </span>
+                      </label>
+                      <input id="d-direction" type="range" min={-180} max={180} step={1} value={dirDeg} className="w-full"
+                        aria-label="Light direction around the actor in degrees"
+                        onChange={(e) => setLightPolar(Number(e.target.value), floorDistFt)} />
+                      <div className="flex justify-between font-mono text-[11px] text-[var(--dim)]">
+                        <span>−180 back</span><span>−90 side</span><span>0 front</span><span>90 side</span><span>180 back</span>
+                      </div>
+                      <label htmlFor="d-floor-dist" className="mt-2 block">
+                        Floor distance — {ftToM(floorDistFt).toFixed(2)} m
+                      </label>
+                      <input id="d-floor-dist" type="range" min={0.5} max={8} step={0.05}
+                        value={Math.min(8, Math.max(0.5, ftToM(floorDistFt)))} className="w-full"
+                        aria-label="Light floor distance from the actor in metres"
+                        onChange={(e) => setLightPolar(dirDeg, mToFt(Number(e.target.value)))} />
+                      </>) : (
+                        <p className="mt-1.5 text-[12px] font-normal text-[var(--dim)]">
+                          Add an actor to unlock direction / distance position sliders.
+                        </p>
+                      )}
+                      <label htmlFor="d-light-height" className="mt-2 block">
+                        Height — {ftToM(selected.height).toFixed(2)} m
+                        <span className="font-normal text-[var(--dim)]"> ({selected.height.toFixed(1)} ft stand)</span>
+                      </label>
                       <input id="d-light-height" type="range" min={1} max={14} step={0.5} value={selected.height} className="w-full"
                         aria-label="Light height in feet" onChange={(e) => updateItem(selected.id, { height: Number(e.target.value) })} />
+                      {subject && (<>
+                      <label htmlFor="d-to-face" className="mt-2 block">
+                        To the face — {toFaceM.toFixed(2)} m
+                        <span className="font-normal text-[var(--dim)]"> (3D distance, height included)</span>
+                      </label>
+                      <input id="d-to-face" type="range" min={0.5} max={9} step={0.05}
+                        value={Math.min(9, Math.max(0.5, toFaceM))} className="w-full"
+                        aria-label="Light distance to the actor face in metres"
+                        onChange={(e) => {
+                          const targetFt = mToFt(Number(e.target.value));
+                          const floorFt = Math.sqrt(Math.max(0.81, targetFt * targetFt - dzFt * dzFt));
+                          setLightPolar(dirDeg, floorFt);
+                        }} />
+                      <p className="mt-1 text-[11.5px] font-normal leading-snug text-[var(--dim)]">
+                        Position sliders keep the light aimed at the face.
+                        Exact coordinates live under Advanced below.
+                      </p>
+                      </>)}
                       <div className="mt-3 border-t border-[var(--border)] pt-2.5 leading-snug">
                         {subject ? <>
                           <p><strong>{Math.round(luxHere).toLocaleString("en-IN")} lux</strong> on {subject.label} from this light
@@ -10195,7 +11393,7 @@ export function App() {
             title={selected ? `Set a keyframe for ${selected.label} at ${time.toFixed(1)}s` : "Select an item to set a keyframe"}
             onClick={() => selected && setKey(selected)}><span aria-hidden className="text-[var(--accent-bright)]">◆</span>Set Key</button>
           <label className="hidden items-center gap-1.5 text-[12.5px] text-[var(--dim)] sm:flex">
-            <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> Loop
+            <input type="checkbox" aria-label="Loop animation" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> Loop
           </label>
           <button type="button" aria-expanded={timelineOpen} title="Animation tracks — keyframes for moving items"
             className={`${btn} hidden lg:block`} onClick={() => setTimelineOpen(!timelineOpen)}>
