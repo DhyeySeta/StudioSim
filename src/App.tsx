@@ -39,6 +39,12 @@ interface SceneSettings {
   floor: string; wallColor: string; ceiling: boolean; units: "ft" | "m"; showAxis: boolean;
   roomL: number; roomW: number; roomH: number; budget: number;
   callDate: string; callLocation: string; crew: string; schedule: string;
+  /* Cinematic environments extension (Next Level / Future Scope): location,
+     clock time, atmosphere, frame aspect and applied look. Optional so
+     older saved sets load unchanged (normalizeDoc infers the location). */
+  environment?: string; todHour?: number;
+  fog?: number; rain?: number; dust?: number;
+  aspect?: string; lookId?: string;
 }
 interface Shot { id: string; cameraId: string; name: string; notes: string; status: string }
 interface Key { t: number; x: number; y: number; rot: number }
@@ -562,6 +568,10 @@ const MODIFIERS: Record<string, { label: string; mult: number; beam?: number; no
   softbox: { label: "Softbox / diffusion", mult: 0.35, beam: 90, note: "≈65% loss, much softer (estimate)" },
   fresnel: { label: "Fresnel spot", mult: 6, beam: 25, note: "Focused spot, hard edge (estimate; published spot lux in note)" },
   grid: { label: "Grid / barn doors", mult: 0.6, beam: 40, note: "Controls spill (estimate)" },
+  flag: { label: "Flag / cutter", mult: 0.45, beam: 55, note: "Cuts spill off walls & background (estimate)" },
+  negative: { label: "Negative fill", mult: 0.18, beam: 70, note: "Black solid eats bounce — deeper shadow side (estimate)" },
+  diffusion: { label: "Diffusion frame (216/250)", mult: 0.5, beam: 100, note: "≈1 stop loss, wraps like a window (estimate)" },
+  bounce: { label: "Bounce (ultrabounce / beadboard)", mult: 0.3, beam: 110, note: "Returned key, soft and motivated (estimate)" },
 };
 /* ---- Lighting Lab: colour gels --------------------------------------
    CTO/CTB correction gels shift colour temperature by their published
@@ -1036,10 +1046,157 @@ const DEFAULT_SCENE: SceneSettings = {
   callDate: "", callLocation: "StudioSim Studio, Karnavati University",
   crew: "Director: \nPhotographer: \nSound: \nAssistant: ",
   schedule: "09:00 Crew call & setup\n10:00 Shoot block 1\n13:00 Lunch\n14:00 Shoot block 2\n17:00 Wrap & backup",
+  environment: "room", todHour: 10, fog: 0, rain: 0, dust: 0,
+  aspect: "16:9", lookId: "",
 };
+
+/* ================= Cinematic environments (Next Level extension) =================
+   StudioSim is cinema-first: the same blocking/lighting tool, but the
+   "set" can be any location — forest, street, room, rooftop, beach,
+   desert, neon city, rainy alley, cafe or a studio stage. Switching
+   location re-dresses the floor plan, the Frame background/ambient and
+   the 3D orbit scene, and sets motivated defaults (sun/moon, window,
+   practicals, atmosphere). Chapter 1 FR-01..FR-05 are unchanged; this
+   layer is labelled Future Scope wherever it is presented as such. */
+interface EnvDef {
+  id: string; label: string; short: string; desc: string; exterior: boolean;
+  floor: string; wall: string; sky: [string, string]; ground: [string, string];
+  planTint: string; tod: string; hour: number;
+  sunDir: number; sunHeight: number; sunIntensity: number;
+  fog: number; rain: number; dust: number; motivated: string; template: string;
+}
+const ENVIRONMENTS: EnvDef[] = [
+  { id: "studio", label: "Studio stage", short: "Studio", desc: "Cyclorama stage, full rig control — the classic soundstage.", exterior: false,
+    floor: "Stage Boards", wall: "#4a4238", sky: ["#2a241c", "#171310"], ground: ["#6d5a40", "#4c3d2a"], planTint: "#efe3cc",
+    tod: "Night", hour: 20, sunDir: 20, sunHeight: 35, sunIntensity: 0, fog: 12, rain: 0, dust: 18,
+    motivated: "No daylight — every source is rigged: key, fill, rim, practicals.", template: "Cinema — Studio Stage" },
+  { id: "forest", label: "Forest", short: "Forest", desc: "Canopy light shafts, mist between trunks, dawn chase energy.", exterior: true,
+    floor: "Forest Floor", wall: "#3d5a34", sky: ["#7fae8e", "#dfe8c8"], ground: ["#4d6b3a", "#33482a"], planTint: "#dfe6cc",
+    tod: "Golden Hour", hour: 6.5, sunDir: 65, sunHeight: 18, sunIntensity: 72, fog: 38, rain: 0, dust: 22,
+    motivated: "Sun through canopy is the key; bounce lifts faces, haze sells the shafts.", template: "Forest — Dawn Chase" },
+  { id: "street", label: "Street exterior", short: "Street", desc: "Road, sidewalk, hero car — day exterior coverage.", exterior: true,
+    floor: "Asphalt / Street", wall: "#8a8f96", sky: ["#8fc0e4", "#e8f0e4"], ground: ["#55585e", "#3e4046"], planTint: "#e3e1da",
+    tod: "Day", hour: 11, sunDir: 40, sunHeight: 55, sunIntensity: 88, fog: 4, rain: 0, dust: 10,
+    motivated: "Hard sun key; bounce or negative fill shapes the shadow side.", template: "Street — Day Exterior" },
+  { id: "room", label: "Room interior", short: "Room", desc: "Any room, any place — window key, practicals, dialogue.", exterior: false,
+    floor: "Wood Planks", wall: "#8a8f96", sky: ["#a8cfe8", "#e8f0e8"], ground: ["#8a6238", "#6d4a28"], planTint: "#f3ead6",
+    tod: "Day", hour: 10, sunDir: 20, sunHeight: 35, sunIntensity: 80, fog: 0, rain: 0, dust: 8,
+    motivated: "Window is the motivated key; practicals justify the warm fill.", template: "Room — Window Dialogue" },
+  { id: "rooftop", label: "Rooftop golden hour", short: "Rooftop", desc: "Skyline behind, last light raking across the parapet.", exterior: true,
+    floor: "Concrete", wall: "#7a6a58", sky: ["#e8935c", "#f6cf92"], ground: ["#7d7468", "#5c554b"], planTint: "#f0e2cc",
+    tod: "Golden Hour", hour: 17.8, sunDir: 285, sunHeight: 10, sunIntensity: 92, fog: 10, rain: 0, dust: 16,
+    motivated: "Low sun = free backlight; a soft fill keeps eyes readable.", template: "Rooftop — Golden Hour" },
+  { id: "beach", label: "Beach", short: "Beach", desc: "Sea horizon, wet-sand bounce, wide establishing frames.", exterior: true,
+    floor: "Sand", wall: "#c9b183", sky: ["#7ec3e8", "#eaf4ee"], ground: ["#d9c08e", "#b99c66"], planTint: "#f2e8cf",
+    tod: "Day", hour: 9.5, sunDir: 110, sunHeight: 42, sunIntensity: 95, fog: 8, rain: 0, dust: 6,
+    motivated: "Sun + sand bounce is a giant softbox; negative fill adds modelling.", template: "Beach — Wide Establishing" },
+  { id: "desert", label: "Desert", short: "Desert", desc: "Heat haze, hard shadows, endless negative space.", exterior: true,
+    floor: "Sand", wall: "#c99a5e", sky: ["#e8b878", "#f6e3bc"], ground: ["#d9a968", "#b57f42"], planTint: "#f4e6c8",
+    tod: "Golden Hour", hour: 16.8, sunDir: 250, sunHeight: 22, sunIntensity: 96, fog: 14, rain: 0, dust: 42,
+    motivated: "Brutal sun key, dust in the air; flag the lens, bounce the faces.", template: "Desert — Heat Haze" },
+  { id: "neon", label: "Night neon city", short: "Neon city", desc: "Signage as motivated colour — magenta/cyan night streets.", exterior: true,
+    floor: "Asphalt / Street", wall: "#232a44", sky: ["#0b1026", "#1c2745"], ground: ["#33363e", "#22242a"], planTint: "#dcd8e2",
+    tod: "Night", hour: 21.5, sunDir: 20, sunHeight: 35, sunIntensity: 0, fog: 24, rain: 0, dust: 12,
+    motivated: "Neon signs and shop practicals motivate every colour in frame.", template: "Night City — Neon Alley" },
+  { id: "rain", label: "Rainy alley", short: "Rain alley", desc: "Wet asphalt reflections, backlit rain, neo-noir mood.", exterior: true,
+    floor: "Asphalt / Street", wall: "#2c3444", sky: ["#141c2e", "#2a3648"], ground: ["#2e3238", "#1e2126"], planTint: "#d8dce2",
+    tod: "Night", hour: 22.5, sunDir: 20, sunHeight: 35, sunIntensity: 0, fog: 34, rain: 78, dust: 0,
+    motivated: "One hard backlight makes rain read; practicals pool on wet ground.", template: "Rainy Alley — Neo-Noir" },
+  { id: "cafe", label: "Cafe", short: "Cafe", desc: "Pendant practicals, window daylight, intimate two-shots.", exterior: false,
+    floor: "Wood Planks", wall: "#9a7a5c", sky: ["#cfe0ea", "#f2e8d8"], ground: ["#7d5a38", "#5c4026"], planTint: "#f3e6d2",
+    tod: "Day", hour: 15.5, sunDir: 200, sunHeight: 28, sunIntensity: 64, fog: 0, rain: 0, dust: 14,
+    motivated: "Window daylight vs warm pendants — mixed colour is the look.", template: "Cafe — Practicals & Window" },
+];
+const envById = (id?: string): EnvDef =>
+  ENVIRONMENTS.find((e) => e.id === id) ?? ENVIRONMENTS[3]!;
+/** Clock hour → the Chapter 1 time-of-day buckets the renderer uses. */
+const todFromHour = (h: number): string =>
+  h < 5 ? "Night" : h < 7.5 ? "Golden Hour" : h < 16.5 ? "Day"
+  : h < 18.8 ? "Golden Hour" : h < 20 ? "Dusk" : "Night";
+const hourLabel = (h: number): string => {
+  const hh = Math.floor(h) % 24, mm = Math.round((h - Math.floor(h)) * 60);
+  const ap = hh >= 12 ? "PM" : "AM", h12 = hh % 12 === 0 ? 12 : hh % 12;
+  return `${h12}:${String(mm).padStart(2, "0")} ${ap}`;
+};
+const ASPECTS = ["2.39:1", "1.85:1", "16:9", "4:3"] as const;
+const aspectValue = (a?: string): number =>
+  a === "2.39:1" ? 2.39 : a === "1.85:1" ? 1.85 : a === "4:3" ? 4 / 3 : 16 / 9;
+
+/* Cinematic Looks — one click re-rigs lights + atmosphere + grade.
+   Positions are feet relative to the subject, camera side is +y. */
+interface LookLight { label: string; lib: string; dx: number; dy: number; intensity: number; tempK: number; gel?: string; modifier?: string }
+interface CineLook {
+  id: string; name: string; desc: string; tint: string; tintOpacity: number;
+  fog: number; rain: number; dust: number; hour?: number; lights: LookLight[];
+}
+const CINE_LOOKS: CineLook[] = [
+  { id: "neo-noir", name: "Neo-noir", desc: "Hard side key, venetian shadows, rain in the backlight.", tint: "#1c2a4a", tintOpacity: 0.16, fog: 30, rain: 55, dust: 0, hour: 22.5,
+    lights: [
+      { label: "Key Light", lib: "Fresnel Spot", dx: -7.5, dy: -1, intensity: 95, tempK: 4200, modifier: "flag" },
+      { label: "Fill Light", lib: "Key LED Panel", dx: 7, dy: 3, intensity: 14, tempK: 5600, modifier: "negative" },
+      { label: "Rim Light", lib: "Back / Rim Light", dx: 2, dy: -8, intensity: 100, tempK: 6500 }] },
+  { id: "golden-hour", name: "Golden hour", desc: "Low warm backlight, gentle bounce, long shadows.", tint: "#ff9a3c", tintOpacity: 0.13, fog: 8, rain: 0, dust: 20, hour: 17.8,
+    lights: [
+      { label: "Key Light", lib: "HMI Daylight", dx: -6, dy: -6, intensity: 100, tempK: 3800, gel: "cto-half" },
+      { label: "Fill Light", lib: "Bounce / Reflector", dx: 5, dy: 4, intensity: 55, tempK: 4500, modifier: "bounce" },
+      { label: "Rim Light", lib: "Back / Rim Light", dx: 4, dy: -7, intensity: 80, tempK: 3600, gel: "cto-full" }] },
+  { id: "moonlight", name: "Moonlight", desc: "Cool blue top-light, deep shadows, silver edges.", tint: "#2a4a8a", tintOpacity: 0.18, fog: 26, rain: 0, dust: 6, hour: 23.5,
+    lights: [
+      { label: "Key Light", lib: "HMI Daylight", dx: -4, dy: -5, intensity: 70, tempK: 6500, gel: "ctb-full" },
+      { label: "Fill Light", lib: "Key LED Panel", dx: 6, dy: 3, intensity: 10, tempK: 6500, modifier: "negative" },
+      { label: "Rim Light", lib: "Back / Rim Light", dx: 0, dy: -8, intensity: 90, tempK: 6500, gel: "ctb-half" }] },
+  { id: "teal-orange", name: "Teal & orange", desc: "Warm skin against cool backgrounds — blockbuster grade.", tint: "#0f5a5e", tintOpacity: 0.12, fog: 10, rain: 0, dust: 12,
+    lights: [
+      { label: "Key Light", lib: "Softbox", dx: -6, dy: -3, intensity: 92, tempK: 4200, gel: "cto-quarter", modifier: "diffusion" },
+      { label: "Fill Light", lib: "Key LED Panel", dx: 6.5, dy: 1, intensity: 34, tempK: 6500, gel: "teal" },
+      { label: "Rim Light", lib: "Tube Light", dx: 3, dy: -7.5, intensity: 85, tempK: 6500, gel: "teal" }] },
+  { id: "natural-window", name: "Natural window", desc: "One big soft source, honest daylight, quiet contrast.", tint: "#e8dcc2", tintOpacity: 0.06, fog: 0, rain: 0, dust: 16, hour: 10.5,
+    lights: [
+      { label: "Key Light", lib: "Softbox", dx: -7, dy: -2, intensity: 88, tempK: 5600, modifier: "diffusion" },
+      { label: "Fill Light", lib: "Bounce / Reflector", dx: 6, dy: 3, intensity: 40, tempK: 5600, modifier: "bounce" },
+      { label: "Rim Light", lib: "Back / Rim Light", dx: 5, dy: -6, intensity: 30, tempK: 5600 }] },
+  { id: "neon-night", name: "Neon night", desc: "Magenta key, cyan rim — signage does the motivating.", tint: "#3a1450", tintOpacity: 0.14, fog: 22, rain: 0, dust: 8, hour: 21.5,
+    lights: [
+      { label: "Key Light", lib: "Tube Light", dx: -6.5, dy: -2, intensity: 95, tempK: 6500, gel: "magenta" },
+      { label: "Fill Light", lib: "Key LED Panel", dx: 6.5, dy: 2, intensity: 26, tempK: 6500, gel: "blue" },
+      { label: "Rim Light", lib: "Tube Light", dx: 4, dy: -7, intensity: 100, tempK: 6500, gel: "teal" }] },
+  { id: "vintage-film", name: "Vintage film", desc: "Warm halation, lifted blacks, tungsten practicals.", tint: "#8a5a2a", tintOpacity: 0.15, fog: 6, rain: 0, dust: 34,
+    lights: [
+      { label: "Key Light", lib: "Fresnel Spot", dx: -5.5, dy: -4, intensity: 85, tempK: 3200, modifier: "diffusion" },
+      { label: "Fill Light", lib: "Practical Lamp", dx: 6, dy: 0, intensity: 45, tempK: 2900 },
+      { label: "Rim Light", lib: "Back / Rim Light", dx: 2, dy: -7.5, intensity: 65, tempK: 3200, gel: "cto-half" }] },
+  { id: "horror", name: "Horror low-key", desc: "Under-lit faces, one practical, darkness does the work.", tint: "#0c1410", tintOpacity: 0.2, fog: 42, rain: 0, dust: 10, hour: 23,
+    lights: [
+      { label: "Key Light", lib: "Practical Lamp", dx: -3.5, dy: 2.5, intensity: 60, tempK: 2700 },
+      { label: "Fill Light", lib: "Key LED Panel", dx: 7, dy: 3, intensity: 6, tempK: 5600, modifier: "negative" },
+      { label: "Rim Light", lib: "Fresnel Spot", dx: 0, dy: -8.5, intensity: 75, tempK: 6500, gel: "ctb-half", modifier: "flag" }] },
+  { id: "romantic", name: "Romantic soft", desc: "Diffused warm key, glowing practicals, gentle roll-off.", tint: "#ff9a7a", tintOpacity: 0.1, fog: 12, rain: 0, dust: 18, hour: 18.2,
+    lights: [
+      { label: "Key Light", lib: "Softbox", dx: -5, dy: -3.5, intensity: 80, tempK: 3800, gel: "cto-quarter", modifier: "diffusion" },
+      { label: "Fill Light", lib: "Practical Lamp", dx: 6, dy: -1, intensity: 50, tempK: 2900 },
+      { label: "Rim Light", lib: "Back / Rim Light", dx: 3, dy: -7, intensity: 70, tempK: 3600, gel: "orange" }] },
+  { id: "documentary", name: "Documentary", desc: "Available light, honest colour, nothing faked.", tint: "#5a6a5a", tintOpacity: 0.05, fog: 2, rain: 0, dust: 8, hour: 11,
+    lights: [
+      { label: "Key Light", lib: "Key LED Panel", dx: -6, dy: -2.5, intensity: 65, tempK: 5600, modifier: "bounce" },
+      { label: "Fill Light", lib: "Bounce / Reflector", dx: 6, dy: 3.5, intensity: 38, tempK: 5600, modifier: "bounce" },
+      { label: "Rim Light", lib: "Back / Rim Light", dx: 4, dy: -6.5, intensity: 28, tempK: 5600 }] },
+];
+const lookById = (id?: string): CineLook | null => CINE_LOOKS.find((l) => l.id === id) ?? null;
+const SHOT_SIZES = [
+  ["ECU", "Extreme close-up", 2.6, 85, 5.4], ["CU", "Close-up", 1.7, 85, 5.4],
+  ["MS", "Medium shot", 1.05, 50, 5.2], ["WS", "Wide shot", 0.62, 35, 6],
+  ["EWS", "Extreme wide", 0.34, 24, 9],
+] as const;
 
 export function normalizeDoc(d: Doc): Doc {
   const scene = clampRoomFt({ ...DEFAULT_SCENE, ...d.scene });
+  /* Older saves predate cinematic environments — infer the location from
+     the floor they were built on so their Frame keeps its background. */
+  if (!d.scene?.environment) {
+    scene.environment = scene.floor.includes("Asphalt") ? "street"
+      : scene.floor.includes("Grass") ? "forest"
+      : scene.floor.includes("Stage") ? "studio" : "room";
+  }
   const mappedItems = (d.items ?? []).map((i) => {
       const base: Partial<Item> = {
         power: 200, tempK: 5600, pattern: "cardioid", aperture: 2.8, iso: 800, shutter: 50,
@@ -1100,6 +1257,46 @@ export function normalizeDoc(d: Doc): Doc {
 function templateDoc(name: string): Doc {
   const scene = { ...DEFAULT_SCENE, name };
   if (name === "Empty Floor Plan") return { scene, items: [], shots: [], keys: {} };
+  const envTpl = ENVIRONMENTS.find((e) => e.template === name);
+  if (envTpl) {
+    const e = envTpl;
+    const items: Item[] = [
+      mkItem(findLib("Lead Actor"), -1.8, -3, 140, "Actor A"),
+      mkItem(findLib("Supporting Actor"), 2.2, -3.2, 225, "Actor B"),
+      { ...mkItem(findLib("Cinema Camera"), 0, 8.5, 0, "Cam A — Master"), focal: 35 },
+      { ...mkItem(findLib("Mirrorless Camera"), -6.5, 1.5, 55, "Cam B — Close"), focal: 50 },
+      mkItem(findLib(e.exterior ? "HMI Daylight" : "Softbox"), -7.5, -1.5, 105, "Key Light"),
+      mkItem(findLib("Bounce / Reflector"), 6.5, 2.5, 300, "Bounce"),
+      mkItem(findLib("Back / Rim Light"), 4.5, -7.5, 205, "Rim Light"),
+    ];
+    const add = (label: string, x: number, y: number, rot = 0, as?: string) =>
+      items.push(mkItem(findLib(label), x, y, rot, as));
+    if (e.id === "studio") { add("Seamless Paper Backdrop", 0, -8.5); add("Stage", 0, -5); add("Tube Light", -9, -7, 40, "Accent Tube"); }
+    if (e.id === "forest") { add("Tree", -11, -8); add("Tree", 10.5, -8.5); add("Tree", -12.5, 1); add("Tree", 12, 0.5); add("Tree", 6, -9.5); add("Plant", -5, -7); add("Plant", 8, 5); }
+    if (e.id === "street" || e.id === "neon" || e.id === "rain") {
+      add("Road", 0, 0, 90); add("Sidewalk", 0, -9.5, 90); add("Car", -9.5, -3, 90, "Hero Car");
+      add("Tree", 12.5, -8); if (e.id !== "street") add("Neon Sign Wall", 7, -9.8, 0, "Neon Sign");
+      if (e.id === "rain") add("Practical Lamp", -6, -8.5, 0, "Alley Practical");
+    }
+    if (e.id === "room") { add("Wall", 0, -10); items[items.length - 1]!.w = 26; add("Window", -5, -10); add("Sofa", 0.2, -5.2); add("Table", 0.2, -0.8); add("Rug", 0.2, -2.2); add("Practical Lamp", 7.5, -8, 0, "Practical"); add("Bookshelf", 10, -8.8); }
+    if (e.id === "rooftop") { add("Wall", 0, -10); items[items.length - 1]!.w = 28; add("Plant", -10, -8); add("Plant", 10.5, -8); add("Chair", -4.5, -6); add("Table", 6, -6.5); add("Practical Lamp", 9, -4, 0, "String Practical"); }
+    if (e.id === "beach") { add("Tree", -11.5, -7.5); add("Tree", 11, -8); add("Rug", 0, -2.5); add("Bag", 4.5, -5.5); add("Chair", -5.5, -6); }
+    if (e.id === "desert") { add("Tree", -11, -8); add("Plant", 9, -7); add("Car", 10, 3.5, 65, "Desert Car"); add("Bag", -4.5, -6); }
+    if (e.id === "cafe") { add("Wall", 0, -10); items[items.length - 1]!.w = 26; add("Window", -6, -10); add("Table", 0.2, -2.6, 0, "Cafe Table"); add("Chair", -1.8, -4.4); add("Chair", 2.2, -4.4); add("Table", -8.5, -5); add("Table", 8.5, -5.5); add("Practical Lamp", 0, -7.5, 0, "Pendant Practical"); add("Bookshelf", 11, -8.8); }
+    const camA = items.find((i) => i.label.startsWith("Cam A"))!;
+    return {
+      scene: { ...scene, environment: e.id, floor: e.floor, wallColor: e.wall,
+        timeOfDay: e.tod, todHour: e.hour, sunDir: e.sunDir, sunHeight: e.sunHeight,
+        sunIntensity: e.sunIntensity, fog: e.fog, rain: e.rain, dust: e.dust,
+        ceiling: !e.exterior, aspect: "2.39:1",
+        lookId: e.id === "rain" ? "neo-noir" : e.id === "neon" ? "neon-night"
+          : e.id === "rooftop" || e.id === "desert" ? "golden-hour"
+          : e.id === "cafe" ? "romantic" : e.id === "forest" ? "documentary" : "",
+        callLocation: e.label },
+      items, keys: {},
+      shots: [{ id: nid(), cameraId: camA.id, name: `1. ${e.label} master`, notes: e.motivated, status: "planned" }],
+    };
+  }
   if (name === "Interior — Living Room") {
     const items = [
       mkItem(findLib("Wall"), 0, -11, 0), mkItem(findLib("Wall"), 0, 11, 0),
@@ -1224,6 +1421,7 @@ const TEMPLATES = [
   { name: "Fashion Shoot", desc: "Curtain backdrop and dramatic three-light setup for a model." },
   { name: "Solo Podcast", desc: "Host, cardioid mic, acoustic panels, neon wall and two cameras." },
   { name: "Two-Guest Podcast", desc: "Host + guest, two mics, wide and close-up cameras, mixer." },
+  ...ENVIRONMENTS.map((e) => ({ name: e.template, desc: `${e.label} — ${e.desc} ${e.motivated}` })),
 ];
 
 const TEMPLATE_PREVIEWS = TEMPLATES.map((t) => ({ ...t, doc: templateDoc(t.name) }));
@@ -1741,8 +1939,11 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
   const W = 640, H = 360, NEAR = 0.35;
   const tod = scene.timeOfDay;
   const night = tod === "Night", dusk = tod === "Dusk", golden = tod === "Golden Hour";
-  const exterior = /Asphalt|Grass/.test(scene.floor) || items.some((i) => i.kind === "road");
-  const stageSet = scene.floor.includes("Stage");
+  const env = envById(scene.environment);
+  const cineLook = lookById(scene.lookId);
+  const exterior = scene.environment ? env.exterior
+    : /Asphalt|Grass/.test(scene.floor) || items.some((i) => i.kind === "road");
+  const stageSet = scene.floor.includes("Stage") || env.id === "studio";
 
   /* ---- camera model ---- */
   const camH = cam ? effHeight(cam) : 5.2;
@@ -3933,11 +4134,16 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
   /* ---- environment: room / exterior, floor, walls, ceiling ---- */
   const wallBase = mixHex(scene.wallColor, night ? "#232a44" : golden ? "#e0aa72" : dusk ? "#6b5a86" : "#e9dfca",
     night ? 0.5 : 0.62);
-  const floorCols: [string, string] = scene.floor.includes("Wood") || stageSet
+  const floorCols: [string, string] = scene.environment ? env.ground
+    : scene.floor.includes("Wood") || stageSet
     ? ["#8a6238", "#6d4a28"] : scene.floor.includes("Asphalt") ? ["#4c4f55", "#3a3d42"]
     : scene.floor.includes("Grass") ? ["#5d7d4a", "#49663a"] : ["#8f8b82", "#716d64"];
-  const skyTop = night ? "#0d1428" : golden ? "#e8935c" : dusk ? "#5d4a7a" : "#a8cfe8";
-  const skyBot = night ? "#1c2745" : golden ? "#f4c98a" : dusk ? "#a87a8a" : "#e8f0e8";
+  const skyTop = night && env.id !== "neon" && env.id !== "rain" ? "#0d1428"
+    : golden && env.exterior && env.id !== "forest" ? mixHex(env.sky[0], "#e8935c", 0.45)
+    : dusk ? mixHex(env.sky[0], "#5d4a7a", 0.5) : env.sky[0];
+  const skyBot = night && env.id !== "neon" && env.id !== "rain" ? "#1c2745"
+    : golden && env.exterior && env.id !== "forest" ? mixHex(env.sky[1], "#f4c98a", 0.45)
+    : dusk ? mixHex(env.sky[1], "#a87a8a", 0.5) : env.sky[1];
   const horizonY = H / 2 - fPx * Math.tan(pitch);
   const room = { l: scene.roomL / 2, w: scene.roomW / 2, h: scene.roomH };
   const environment = (): ReactNode => {
@@ -3966,15 +4172,62 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
         <circle key={i} cx={(i * 173) % W} cy={(i * 61) % Math.max(40, horizonY * 0.85)}
           r={i % 5 === 0 ? 1.7 : 1} fill="#dfe8ff" opacity={0.3 + (i % 4) * 0.15} />
       ))}</g>);
-      /* distant skyline / treeline silhouettes */
-      parts.push(<g key="skyline" opacity={night ? 0.8 : 0.34}>
-        {Array.from({ length: 11 }, (_, i) => {
-          const bx = (i / 11) * W + ((i * 37) % 19) - 10;
-          const bh = 14 + ((i * 53) % 30);
-          return <rect key={i} x={bx} y={horizonY - bh} width={34 + (i % 3) * 14} height={bh}
-            fill={night ? "#10182c" : "#8a9a8d"} />;
-        })}
-      </g>);
+      /* location dressing on the horizon — each environment reads instantly */
+      if (env.id === "forest") {
+        parts.push(<g key="treeline">{Array.from({ length: 15 }, (_, i) => {
+          const tx = (i / 14) * W + ((i * 41) % 23) - 12, th = 62 + ((i * 57) % 74);
+          return <g key={i} opacity={0.5 + (i % 3) * 0.16}>
+            <rect x={tx - 2.5} y={horizonY - th * 0.42} width={5} height={th * 0.42} fill="#2c3d24" />
+            <polygon points={`${tx - 24 - (i % 3) * 6},${horizonY - th * 0.3} ${tx},${horizonY - th} ${tx + 24 + (i % 3) * 6},${horizonY - th * 0.3}`}
+              fill={night ? "#14231a" : "#33512e"} />
+            <circle cx={tx} cy={horizonY - th * 0.72} r={17 + (i % 4) * 5} fill={night ? "#182b1e" : "#3f6338"} opacity="0.85" />
+          </g>;
+        })}</g>);
+        /* canopy light shafts */
+        if (!night) parts.push(<g key="shafts" opacity={0.1 + scene.sunIntensity / 500}>
+          {[0.18, 0.42, 0.66, 0.86].map((f, i) => (
+            <polygon key={i} points={`${W * f},0 ${W * f + 34},0 ${W * f - 52},${horizonY + 30} ${W * f - 96},${horizonY + 30}`} fill="#fff3cf" />
+          ))}</g>);
+      } else if (env.id === "beach") {
+        parts.push(<g key="sea">
+          <rect x="0" y={horizonY - 26} width={W} height={30} fill={night ? "#16324a" : "#4a9ac4"} opacity="0.92" />
+          {Array.from({ length: 9 }, (_, i) => (
+            <line key={i} x1={(i * 83) % W} y1={horizonY - 20 + (i % 4) * 6} x2={(i * 83) % W + 42} y2={horizonY - 20 + (i % 4) * 6}
+              stroke="#eaf6ff" strokeWidth="2" opacity="0.55" />))}
+        </g>);
+      } else if (env.id === "desert") {
+        parts.push(<g key="dunes">
+          <ellipse cx={W * 0.16} cy={horizonY + 8} rx={W * 0.34} ry={44} fill={night ? "#4a3a28" : "#c98f4e"} opacity="0.8" />
+          <ellipse cx={W * 0.82} cy={horizonY + 12} rx={W * 0.4} ry={54} fill={night ? "#3d3020" : "#b57f42"} opacity="0.85" />
+        </g>);
+      } else {
+        parts.push(<g key="skyline" opacity={night ? 0.92 : 0.4}>
+          {Array.from({ length: 11 }, (_, i) => {
+            const bx = (i / 11) * W + ((i * 37) % 19) - 10;
+            const bh = (env.id === "rooftop" ? 26 : 16) + ((i * 53) % (env.id === "rooftop" ? 58 : 36));
+            return <g key={i}>
+              <rect x={bx} y={horizonY - bh} width={34 + (i % 3) * 14} height={bh}
+                fill={night ? "#10182c" : "#8a9a8d"} />
+              {night && Array.from({ length: 4 }, (_, j) => (
+                <rect key={j} x={bx + 5 + ((i * 13 + j * 17) % 26)} y={horizonY - bh + 6 + j * 9}
+                  width={4} height={5} fill={j % 3 === 0 ? "#ffd98a" : "#cfe4ff"} opacity="0.9" />))}
+            </g>;
+          })}
+        </g>);
+        if (env.id === "neon" || env.id === "rain") {
+          const signs: [number, string][] = [[0.1, "#ff3d9a"], [0.3, "#22d3ee"], [0.55, "#ff7847"], [0.74, "#a78bfa"], [0.9, "#34d399"]];
+          parts.push(<g key="neonsigns">{signs.map(([f, c], i) => (
+            <g key={i}>
+              <circle cx={W * f} cy={horizonY - 44 - (i % 3) * 16} r={34} fill={c} opacity="0.2" />
+              <rect x={W * f - 17} y={horizonY - 58 - (i % 3) * 16} width={34} height={11} rx={3}
+                fill="none" stroke={c} strokeWidth="2.6" opacity="0.95" />
+              <line x1={W * f - 11} y1={horizonY - 52.5 - (i % 3) * 16} x2={W * f + 11} y2={horizonY - 52.5 - (i % 3) * 16}
+                stroke={c} strokeWidth="2" opacity="0.8" />
+            </g>))}</g>);
+        }
+        if (env.id === "rooftop") parts.push(
+          <rect key="parapet" x="0" y={horizonY + 34} width={W} height={7} fill="#4c4234" opacity="0.75" />);
+      }
       const G = 90;
       parts.push(<g key="ground">{quadW(
         [[-G, -G, 0], [G, -G, 0], [G, G, 0], [-G, G, 0]],
@@ -4036,6 +4289,23 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
           {lineW([-room.l, y, 0.01], [room.l, y, 0.01], "rgba(42,28,12,0.22)", 1, 0.6)}</g>);
       }
       parts.push(<g key="boards">{boardLines}</g>);
+      if (env.id === "cafe") {
+        parts.push(<g key="pendants">{[-0.55, 0, 0.55].map((f, i) => {
+          const c = P(room.l * f, -room.w * 0.35, room.h * 0.78);
+          const d = Math.max(1, relOf(room.l * f, -room.w * 0.35).depth);
+          return d > 0 ? <g key={i}>
+            <line x1={c.x} y1={c.y - pxPerFt(d) * 1.7} x2={c.x} y2={c.y} stroke="#3a2c1c" strokeWidth="2" />
+            <circle cx={c.x} cy={c.y} r={pxPerFt(d) * 1.35} fill={`url(#vf-glow-${uid})`} opacity="0.85" />
+            <path d={`M ${c.x - pxPerFt(d) * 0.42} ${c.y} L ${c.x} ${c.y - pxPerFt(d) * 0.5} L ${c.x + pxPerFt(d) * 0.42} ${c.y} Z`} fill="#2c2118" />
+            <circle cx={c.x} cy={c.y + 2} r={Math.max(2.5, pxPerFt(d) * 0.13)} fill="#ffe2a0" />
+          </g> : null;
+        })}</g>);
+      }
+      if (env.id === "studio") {
+        parts.push(<g key="cyc">
+          <ellipse cx={W / 2} cy={horizonY + 6} rx={W * 0.42} ry={H * 0.34} fill="#fff3d6" opacity={scene.houseLights ? 0.16 : 0.07} />
+        </g>);
+      }
     }
     /* window light patches spilling across the floor */
     if (!night && scene.sunIntensity > 8) {
@@ -4252,6 +4522,30 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
         <rect width={W} height={H} fill={keyLight.tint}
           opacity={clampN(keyLight.tintShare * 0.16, 0.02, 0.16)} pointerEvents="none" />)}
       {scene.houseLights && <rect width={W} height={H} fill="#fff3d6" opacity="0.08" pointerEvents="none" />}
+      {/* cinematic look grade */}
+      {cam && cineLook && <rect width={W} height={H} fill={cineLook.tint}
+        opacity={cineLook.tintOpacity} pointerEvents="none" />}
+      {/* atmosphere: fog / haze, rain, dust — driven by the Studio tab */}
+      {cam && (scene.fog ?? 0) > 2 && (<g pointerEvents="none">
+        <rect width={W} height={H} fill={night ? "#aebfd8" : "#f2ead8"}
+          opacity={(scene.fog ?? 0) / 100 * 0.34} />
+        <ellipse cx={W / 2} cy={H * 0.62} rx={W * 0.62} ry={H * 0.3}
+          fill={night ? "#c4d2e8" : "#fff6e2"} opacity={(scene.fog ?? 0) / 100 * 0.3} />
+      </g>)}
+      {cam && (scene.rain ?? 0) > 2 && (
+        <g pointerEvents="none" stroke="#d6e6ff" strokeLinecap="round"
+          opacity={0.25 + (scene.rain ?? 0) / 100 * 0.55}>
+          {Array.from({ length: Math.round((scene.rain ?? 0) * 1.1) }, (_, i) => {
+            const x = (i * 67) % (W + 40) - 20, y = (i * 43) % H;
+            return <line key={i} x1={x} y1={y} x2={x - 5} y2={y + 15 + (i % 4) * 4} strokeWidth={i % 5 === 0 ? 1.8 : 1.1} />;
+          })}
+        </g>)}
+      {cam && (scene.dust ?? 0) > 2 && (
+        <g pointerEvents="none" fill="#ffe9b8" opacity={0.2 + (scene.dust ?? 0) / 100 * 0.5}>
+          {Array.from({ length: Math.round((scene.dust ?? 0) * 0.9) }, (_, i) => (
+            <circle key={i} cx={(i * 89) % W} cy={(i * 53) % H} r={i % 6 === 0 ? 2.2 : 1.2} />
+          ))}
+        </g>)}
       {grainOpacity > 0 && (
         <rect width={W} height={H} filter={`url(#vf-grain-${uid})`}
           opacity={grainOpacity} pointerEvents="none" />
@@ -4279,6 +4573,30 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
           <line x1="0" y1={H / 3} x2={W} y2={H / 3} /><line x1="0" y1={(2 * H) / 3} x2={W} y2={(2 * H) / 3} />
         </g>
       )}
+      {/* aspect-ratio frame guides — letterbox / pillarbox for cinema formats */}
+      {cam && scene.aspect && scene.aspect !== "16:9" && (() => {
+        const ar = aspectValue(scene.aspect);
+        const barH = Math.max(0, (H - W / ar) / 2);
+        const barW = Math.max(0, (W - H * ar) / 2);
+        return (
+          <g pointerEvents="none">
+            {barH > 1 && (<>
+              <rect width={W} height={barH} fill="#060504" opacity="0.94" />
+              <rect y={H - barH} width={W} height={barH} fill="#060504" opacity="0.94" />
+              <line x1="0" y1={barH} x2={W} y2={barH} stroke="#f5b95e" strokeOpacity="0.65" strokeWidth="1.4" />
+              <line x1="0" y1={H - barH} x2={W} y2={H - barH} stroke="#f5b95e" strokeOpacity="0.65" strokeWidth="1.4" />
+            </>)}
+            {barW > 1 && (<>
+              <rect width={barW} height={H} fill="#060504" opacity="0.94" />
+              <rect x={W - barW} width={barW} height={H} fill="#060504" opacity="0.94" />
+              <line x1={barW} y1="0" x2={barW} y2={H} stroke="#f5b95e" strokeOpacity="0.65" strokeWidth="1.4" />
+              <line x1={W - barW} y1="0" x2={W - barW} y2={H} stroke="#f5b95e" strokeOpacity="0.65" strokeWidth="1.4" />
+            </>)}
+            <text x={W - 14} y={barH > 22 ? barH - 9 : 24} textAnchor="end" fontSize="13" fontWeight="700"
+              fill="#f5b95e" fontFamily="var(--font-mono)">{scene.aspect}</text>
+          </g>
+        );
+      })()}
       <rect width={W} height={H} fill={`url(#vf-vig-${uid})`} pointerEvents="none" />
       {cam && (
         <g pointerEvents="none" data-export-hide="1">
@@ -4851,7 +5169,7 @@ function MiniPlan({ doc: d }: { doc: Doc }) {
     <svg viewBox={`${-sc.roomL / 2 - pad} ${-sc.roomW / 2 - pad} ${sc.roomL + pad * 2} ${sc.roomW + pad * 2}`}
       preserveAspectRatio="xMidYMid meet" className="block h-full w-full" aria-hidden="true">
       <PlanDefs />
-      <rect x={-sc.roomL / 2 - pad} y={-sc.roomW / 2 - pad} width={sc.roomL + pad * 2} height={sc.roomW + pad * 2} fill="#f3ead6" />
+      <rect x={-sc.roomL / 2 - pad} y={-sc.roomW / 2 - pad} width={sc.roomL + pad * 2} height={sc.roomW + pad * 2} fill={envById(sc.environment).planTint} />
       {Array.from({ length: Math.floor(sc.roomL / 5) + 1 }, (_, i) => (
         <line key={`v${i}`} x1={-sc.roomL / 2 + i * 5} y1={-sc.roomW / 2} x2={-sc.roomL / 2 + i * 5} y2={sc.roomW / 2}
           stroke="#8a6a34" strokeOpacity="0.14" strokeWidth="0.07" />
@@ -5256,6 +5574,7 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
     return { i, midV, poly: pts([proj(p.x, p.y, 0), proj(q.x, q.y, 0), proj(q.x, q.y, scene.roomH), proj(p.x, p.y, scene.roomH)]) };
   }).filter((w) => w.midV < 0.5);
   const sorted = [...items].sort((a, b) => proj(a.x, a.y, 0).v - proj(b.x, b.y, 0).v);
+  const env = envById(scene.environment);
   const ctrl = "rounded-[3px] bg-[#2a2216] px-3 py-1.5 text-[12px] font-bold text-[#fff7e8] ring-1 ring-[#57492e] hover:bg-[#372c1b]";
   return (
     <div className="relative overflow-hidden rounded-[4px] bg-[#171208] ring-1 ring-[#f5b95e]/25">
@@ -5281,14 +5600,42 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
         onWheel={(e) => setZoom((z) => clampN(z * (e.deltaY < 0 ? 1.09 : 0.92), 0.55, 2.4))}>
         <defs>
           <linearGradient id="orbit-bg" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#2c2110" /><stop offset="100%" stopColor="#171208" />
+            <stop offset="0%" stopColor={env.exterior ? env.sky[0] : "#2c2110"} />
+            <stop offset="100%" stopColor={env.exterior ? env.sky[1] : "#171208"} />
           </linearGradient>
           <radialGradient id="orbit-floor" cx="0.5" cy="0.42" r="0.85">
-            <stop offset="0%" stopColor="#e8d9b8" /><stop offset="100%" stopColor="#c9b183" />
+            <stop offset="0%" stopColor={env.ground[0]} /><stop offset="100%" stopColor={env.ground[1]} />
           </radialGradient>
         </defs>
         <rect width={W} height={H} fill="url(#orbit-bg)" />
-        {farWalls.map((w) => (
+        {/* location backdrop silhouettes behind the set */}
+        {env.exterior && (
+          <g opacity="0.55" pointerEvents="none">
+            {env.id === "forest" && Array.from({ length: 13 }, (_, i) => {
+              const tx = (i / 12) * W, th = 90 + ((i * 53) % 90);
+              return <g key={i}>
+                <polygon points={`${tx - 34},${H * 0.52} ${tx},${H * 0.52 - th} ${tx + 34},${H * 0.52}`} fill="#24381f" />
+                <circle cx={tx} cy={H * 0.52 - th * 0.66} r={24 + (i % 3) * 7} fill="#2e4a28" />
+              </g>;
+            })}
+            {(env.id === "street" || env.id === "neon" || env.id === "rain" || env.id === "rooftop") &&
+              Array.from({ length: 10 }, (_, i) => {
+                const bx = (i / 10) * W - 8, bh = 70 + ((i * 61) % 110);
+                return <g key={i}>
+                  <rect x={bx} y={H * 0.52 - bh} width={58} height={bh} fill={scene.timeOfDay === "Night" ? "#10182c" : "#6a7a72"} />
+                  {(env.id === "neon" || env.id === "rain") && (
+                    <rect x={bx + 10} y={H * 0.52 - bh + 16} width={38} height={12} rx={3} fill="none"
+                      stroke={["#ff3d9a", "#22d3ee", "#ff7847", "#a78bfa"][i % 4]} strokeWidth="2.6" />)}
+                </g>;
+              })}
+            {env.id === "beach" && <rect x="0" y={H * 0.4} width={W} height={H * 0.12} fill="#4a9ac4" opacity="0.85" />}
+            {env.id === "desert" && (<>
+              <ellipse cx={W * 0.18} cy={H * 0.54} rx={W * 0.36} ry={52} fill="#c98f4e" />
+              <ellipse cx={W * 0.84} cy={H * 0.56} rx={W * 0.4} ry={62} fill="#b57f42" />
+            </>)}
+          </g>
+        )}
+        {!env.exterior && farWalls.map((w) => (
           <polygon key={w.i} points={w.poly} fill={scene.wallColor} opacity="0.34" stroke="#f5b95e" strokeOpacity="0.35" strokeWidth="1.4" />
         ))}
         <polygon points={pts(floorPts)} fill="url(#orbit-floor)" stroke="#8a6a34" strokeWidth="2" />
@@ -5303,9 +5650,17 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds }: {
           return <line key={`gy${i}`} x1={a.sx} y1={a.sy} x2={b.sx} y2={b.sy} stroke="#8a6a34" strokeOpacity="0.28" strokeWidth="1" />;
         })}
         {sorted.map(renderItem)}
+        {(scene.fog ?? 0) > 2 && <rect width={W} height={H} fill="#e8eef4" opacity={(scene.fog ?? 0) / 100 * 0.22} pointerEvents="none" />}
+        {(scene.rain ?? 0) > 2 && (
+          <g stroke="#d6e6ff" strokeLinecap="round" opacity={0.3 + (scene.rain ?? 0) / 100 * 0.5} pointerEvents="none">
+            {Array.from({ length: Math.round((scene.rain ?? 0) * 1.2) }, (_, i) => {
+              const x = (i * 71) % (W + 30) - 15, y = (i * 47) % H;
+              return <line key={i} x1={x} y1={y} x2={x - 6} y2={y + 18} strokeWidth="1.2" />;
+            })}
+          </g>)}
       </svg>
       <div className="absolute left-3 top-3 flex items-center gap-2 rounded-[3px] bg-black/45 py-1.5 pl-3 pr-3.5 text-[11.5px] font-bold text-[#eec27a] ring-1 ring-[#453a26]">
-        <IconMemo name="orbit" size={15} /> 3D ORBIT · Future Scope demo
+        <IconMemo name="orbit" size={15} /> 3D ORBIT · {env.label} · Future Scope demo
       </div>
       <div className="absolute bottom-3 left-3 flex flex-wrap gap-1.5">
         <button type="button" className={ctrl} aria-label="Reset 3D view"
@@ -6489,6 +6844,66 @@ export function App() {
     flash(`${recipe.name} applied around ${subject.label} — ${recipe.ratio}.`);
   };
 
+  /* ===== Cinematic environments + Looks (Next Level extension) ===== */
+  const applyEnvironment = (env: EnvDef) => {
+    if (!canEdit) { flash("Reviewers view the result — only the owner changes location."); return; }
+    pushHistory(`Location: ${env.label}`);
+    updateScene({
+      environment: env.id, floor: env.floor, wallColor: env.wall,
+      timeOfDay: env.tod, todHour: env.hour,
+      sunDir: env.sunDir, sunHeight: env.sunHeight, sunIntensity: env.sunIntensity,
+      fog: env.fog, rain: env.rain, dust: env.dust, ceiling: !env.exterior,
+    });
+    flash(`${env.label} — ${env.motivated}`);
+  };
+  const applyLook = (look: CineLook) => {
+    if (!canEdit) { flash("Reviewers view the result — only the owner applies looks."); return; }
+    if (!subject) { flash("Add an actor first — looks rig lights around them."); return; }
+    pushHistory(`Cinematic look: ${look.name}`);
+    const placed = look.lights.map((ll) => {
+      const x = subject.x + ll.dx, y = subject.y + ll.dy;
+      const rot = Math.round(bearing(x, y, subject.x, subject.y));
+      const existing = items.find((i) => i.label === ll.label);
+      const base = existing ?? mkItem(findLib(ll.lib), x, y, rot, ll.label);
+      const ld = lightById(base.gearId);
+      return clampInside({ ...base, x, y, rot, intensity: ll.intensity,
+        tempK: Math.min(ld.cctMax, Math.max(ld.cctMin, ll.tempK)),
+        gel: ll.gel, modifier: ll.modifier ?? base.modifier ?? "bare",
+        lightMode: "continuous" as const, lightOff: false, solo: false }, scene);
+    });
+    const labels = new Set(placed.map((t) => t.label));
+    setDoc((d) => ({
+      ...d,
+      items: [...d.items.filter((i) => !labels.has(i.label)), ...placed],
+      scene: { ...d.scene, lookId: look.id, fog: look.fog, rain: look.rain, dust: look.dust,
+        ...(look.hour != null ? { todHour: look.hour, timeOfDay: todFromHour(look.hour),
+          sunIntensity: todFromHour(look.hour) === "Night" ? 0 : Math.max(40, d.scene.sunIntensity) } : {}) },
+    }));
+    setMobilePanel("frame");
+    flash(`${look.name} look applied — ${look.desc}`);
+  };
+  /** Shot-size preset: dolly the preview camera to the exact distance
+      (and a sensible focal/height) for ECU…EWS on the subject. */
+  const applyShotSize = (code: string, ratio: number, focal: number, height: number) => {
+    if (!canEdit) { flash("Reviewers view the result — only the owner reframes."); return; }
+    const cam = vfCam;
+    if (!cam || !subject) { flash("Add a camera and an actor first — shot sizes frame the actor."); return; }
+    pushHistory(`Shot size ${code}`);
+    const lens = lensById(cam.lensId);
+    const f = Math.min(lens.maxF, Math.max(lens.minF, focal));
+    const probe = { ...cam, focal: f };
+    const frameH = effHeight(subject) / ratio;
+    const depth = clampN(frameH / (2 * Math.tan(vfovRad(probe) / 2)), 2.2, 42);
+    const dx = cam.x - subject.x, dy = cam.y - subject.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = subject.x + (dx / len) * depth, ny = subject.y + (dy / len) * depth;
+    const placed = clampInside({ ...cam, x: nx, y: ny }, scene);
+    updateItem(cam.id, { x: placed.x, y: placed.y, focal: f, height,
+      rot: Math.round(bearing(placed.x, placed.y, subject.x, subject.y)) });
+    setSelectedId(cam.id);
+    flash(`${code} on ${subject.label} — ${cam.label} at ${f}mm, ${depth.toFixed(1)} ft out.`);
+  };
+
   /* One-click Demo Set: the perfect class example, ready to present. */
   const loadDemoSet = () => {
     loadDoc(demoDoc(), null);
@@ -6552,8 +6967,10 @@ export function App() {
     "SCOPE",
     "In v1: set builder, lighting + camera simulators, podcast acoustics,",
     "shot list, call sheet, budget, roles and revocable sharing.",
-    "Future scope (prototyped, labelled): 3D orbit preview, AI lighting",
-    "assistant, camera-movement playback, presentation mode.",
+    "Future scope (prototyped, labelled): cinematic environments (forest,",
+    "street, rooftop, beach, desert, neon city, rain alley, cafe, studio),",
+    "cinematic looks + atmosphere, 3D orbit preview, AI lighting assistant,",
+    "camera-movement playback, presentation mode.",
     "",
     "Generated by StudioSim - plan the shoot before you roll.",
   ];
@@ -6563,11 +6980,11 @@ export function App() {
   };
 
   /** One-click camera moves: writes keyframes, then plays them live. */
-  const applyMovePreset = (kind: "dolly" | "pan" | "orbit" | "walk") => {
+  const applyMovePreset = (kind: "dolly" | "pan" | "orbit" | "walk" | "tracking" | "handheld" | "crane") => {
     if (!canEdit) { flash("Reviewers watch the playback — only the owner sets camera moves."); return; }
     const cam = vfCam;
     if (!cam) { flash("Add a camera first — movement presets animate the preview camera."); return; }
-    if (kind === "walk" && !subject) { flash("Add an actor first — the walk preset moves them across frame."); return; }
+    if ((kind === "walk" || kind === "tracking") && !subject) { flash("Add an actor first — this preset moves with them across frame."); return; }
     pushHistory();
     const L = Math.max(10, scene.length);
     if (L !== scene.length) updateScene({ length: L });
@@ -6605,6 +7022,45 @@ export function App() {
         return { t: Math.round((L * i) / 4 * 10) / 10, ...p, rot: face(p.x, p.y) };
       });
       label = `Orbit arc · ${cam.label}`;
+    } else if (kind === "tracking") {
+      /* Lateral tracking: camera slides parallel while the actor walks. */
+      const s = subject!;
+      const y = s.y;
+      const x0 = clampInside({ ...s, x: s.x - 5 }, scene).x;
+      const x1 = clampInside({ ...s, x: s.x + 5 }, scene).x;
+      actorKeys = [0, 0.5, 1].map((f) => ({
+        t: Math.round(L * f * 10) / 10, x: x0 + (x1 - x0) * f, y, rot: 90,
+      }));
+      const camY = cam.y;
+      camKeys = actorKeys.map((k) => {
+        const p = clampPt(k.x + (cam.x - s.x) * 0.35, camY);
+        return { t: k.t, ...p, rot: Math.round(bearing(p.x, p.y, k.x, k.y)) };
+      });
+      label = `Tracking shot · ${cam.label} with ${s.label}`;
+    } else if (kind === "handheld") {
+      /* Handheld: small organic drift around the locked position. */
+      const base = face(cam.x, cam.y);
+      camKeys = [0, 0.2, 0.4, 0.6, 0.8, 1].map((f, i) => {
+        const p = clampPt(cam.x + [0, 0.35, -0.3, 0.25, -0.2, 0.1][i]!,
+          cam.y + [0, -0.25, 0.2, -0.3, 0.15, 0][i]!);
+        return { t: Math.round(L * f * 10) / 10, ...p,
+          rot: (base + [0, 2.5, -2, 1.8, -1.2, 0.6][i]! + 360) % 360 };
+      });
+      label = `Handheld drift · ${cam.label}`;
+    } else if (kind === "crane") {
+      /* Crane/jib: camera arcs in and rises — height rides in the keys'
+         rot channel visually via a closer, higher-feeling end frame;
+         position sweeps an arc toward the subject. */
+      const r0 = clampN(Math.hypot(cam.x - tx, cam.y - ty), 8, 16);
+      const a0 = Math.atan2(cam.y - ty, cam.x - tx);
+      camKeys = [0, 0.33, 0.66, 1].map((f, i) => {
+        const a = a0 + (-30 + f * 44) * D2R;
+        const r = r0 * (1 - f * 0.34);
+        const p = clampPt(tx + Math.cos(a) * r, ty + Math.sin(a) * r);
+        return { t: Math.round(L * f * 10) / 10, ...p, rot: face(p.x, p.y) };
+      });
+      updateItem(cam.id, { height: Math.min(16, cam.height + 5) });
+      label = `Crane arc · ${cam.label}`;
     } else {
       const s = subject!;
       const y = s.y;
@@ -6722,7 +7178,8 @@ export function App() {
     ``,
     `Call: ${scene.callDate || "TBD"} · ${scene.callLocation}`,
     `Chapter 1 core: set builder, lighting & camera simulators, podcast acoustics, shot list, call sheet, budget, roles & revocable sharing.`,
-    `Future Scope demo: presentation mode, camera-movement playback, 3D orbit, AI lighting suggestions.`,
+    `Location: ${envById(scene.environment).label} · ${hourLabel(scene.todHour ?? 10)} · aspect ${scene.aspect ?? "16:9"}${lookById(scene.lookId) ? ` · ${lookById(scene.lookId)!.name} look` : ""}`,
+    `Future Scope demo: cinematic environments & looks, presentation mode, camera-movement playback, 3D orbit, AI lighting suggestions.`,
   ].join("\n");
   const copySummary = async () => {
     try {
@@ -6970,6 +7427,16 @@ export function App() {
       hits.push({ key: `tpl-${t.name}`, group: "Templates", title: t.name, sub: t.desc,
         run: () => { loadDoc(templateDoc(t.name), null); flash(`${t.name} loaded.`); } });
     }
+    for (const e of ENVIRONMENTS) {
+      if (!match(e.label, e.desc, "environment location cinema place")) continue;
+      hits.push({ key: `env-${e.id}`, group: "Locations", title: e.label, sub: e.desc,
+        run: () => { setScreen("editor"); applyEnvironment(e); } });
+    }
+    for (const look of CINE_LOOKS) {
+      if (!match(look.name, look.desc, "cinematic look grade")) continue;
+      hits.push({ key: `look-${look.id}`, group: "Cinematic Looks", title: look.name, sub: look.desc,
+        run: () => { setScreen("editor"); applyLook(look); } });
+    }
     if (match("demo set", "class demo", "podcast portrait example"))
       hits.push({ key: "demo", group: "Templates", title: "Class Demo Set", sub: "One click: podcast two-shot, 3 cameras, dolly keyframed", run: loadDemoSet });
     for (const cat of LIBRARY) for (const e of cat.entries) {
@@ -7166,7 +7633,7 @@ export function App() {
   );
   const aboutPage = infoShell("01", "About Us",
     <>The studio, <em className="text-[var(--accent)]">before</em> the studio.</>,
-    "StudioSim is a virtual photography and podcast studio simulator: block cast, cameras and lights on a floor plan, preview the exact frame, check the room's echo, then walk on set with a shot list and call sheet. The point is simple — mistakes made in planning are free; the same mistakes on a real set cost time, rentals and retakes.",
+    "StudioSim is a cinematic scene simulator: block actors, cameras and motivated light in any location — forest, street, rooftop, rainy alley, cafe or studio stage — preview the exact frame, then walk on set with a shot list and call sheet. It began as a Chapter 1 studio/podcast planner (FR-01–FR-05, unchanged); the cinematic environments and looks are its Next Level direction. The point is simple — mistakes made in planning are free; the same mistakes on a real set cost time, rentals and retakes.",
     <>
       <div className="mt-12 grid gap-10 lg:grid-cols-[1fr_360px] lg:gap-14">
         <div>
@@ -7202,7 +7669,7 @@ export function App() {
             <div>
               <h3 className="ss-kicker text-[var(--accent)]">Future scope</h3>
               <ul className="mt-3 space-y-2 text-[13.5px] leading-relaxed text-[var(--dim)]">
-                {["3D orbit preview of the set", "AI lighting assistant (portrait / podcast / product)",
+                {["Cinematic environments — forest, street, rooftop, beach, desert, neon city, rain alley, cafe", "Cinematic Looks — neo-noir, moonlight, teal & orange and more", "3D orbit preview of the set", "AI lighting assistant (portrait / podcast / product)",
                   "Camera-movement playback — dolly, pan, orbit", "Studio booking"].map((t) => (
                   <li key={t} className="flex gap-2"><span aria-hidden className="shrink-0 font-mono text-[var(--faint)]">→</span>{t}</li>
                 ))}
@@ -7449,8 +7916,8 @@ export function App() {
     }
     return lines;
   }, [showGrid, vbX, vbY, vbW, vbH]);
-  const floorTint = scene.floor.includes("Wood") ? "#f3ead6" : scene.floor.includes("Asphalt") ? "#e3e1da"
-    : scene.floor.includes("Grass") ? "#e2e8d2" : scene.floor.includes("Stage") ? "#efe3cc" : "#f1ead9";
+  const curEnv = envById(scene.environment);
+  const floorTint = curEnv.planTint;
   const planTier = (i: Item) => i.kind === "road" ? 0 : i.label === "Rug" ? 1 : i.kind === "wall" ? 2 : i.kind === "set" ? 3 : 4;
   const sortedItems = useMemo(
     () => [...renderedItems].sort((a, b) => planTier(a) - planTier(b)),
@@ -7523,11 +7990,11 @@ export function App() {
       points: ["Biggest risk: the preview looks unrealistic → prototype early, label estimates", "Scope creep → backlog priorities; low-priority work is postponed", "Exams and illness → two buffer weeks are already in the plan"],
       note: "Risks are managed, not hoped away. Unrealistic lighting preview: prototype early and label estimates honestly. Field-of-view errors: formula-based calculation with checks. Slow canvas: the fifty-object performance target. Scope creep: prioritised backlog, low-priority features postponed. Data loss: thirty-second autosave. Even exams and illness are planned for — weeks thirteen and fourteen are buffer." },
     { kicker: "14 · Future scope — prototyped", title: "Where StudioSim goes next", tag: "Future Scope demo — not v1",
-      caption: "Chapter 1 keeps 3D preview, AI lighting and studio booking in future scope. This slide prototypes that future — clearly labelled, so the v1 scope stays exactly as written.",
-      points: ["3D orbit preview — drag to walk around the set", "AI lighting assistant — portrait, podcast or product in one click", "Camera-movement playback, then studio booking beyond that"],
-      note: "Finally, future scope — and I want to be clear this is a prototype demo, not part of version one. Chapter 1 lists 3D preview, AI lighting suggestions and studio booking as future work. Here you can drag to orbit the set in 3D, apply AI lighting for portrait, podcast or product, and watch a dolly move play back. The roadmap is real; the labelling keeps viva honest." },
+      caption: "Chapter 1 keeps 3D preview, AI lighting and studio booking in future scope. This slide prototypes that future — including the cinematic direction: any location, not just a studio — clearly labelled, so the v1 scope stays exactly as written.",
+      points: ["Cinematic environments — forest, street, rooftop, neon city, rain alley, cafe", "Cinematic Looks + atmosphere: fog, rain, dust, time-of-day", "3D orbit preview, AI lighting, camera-movement playback"],
+      note: "Finally, future scope — and I want to be clear this is a prototype demo, not part of version one. Chapter 1 lists 3D preview, AI lighting suggestions and studio booking as future work. The direction since is cinema: the same blocking and lighting tool now works in ten locations — forest, street, rooftop, beach, desert, neon city, rainy alley, cafe — with cinematic looks, atmosphere and 2.39-to-1 frame guides. Here you can drag to orbit the set in 3D and watch a dolly move play back. The roadmap is real; the labelling keeps viva honest." },
     { kicker: "Conclusion", title: "Thank you — questions?", tag: "Key takeaway",
-      caption: "Plan the shoot before you roll: StudioSim lets photographers and podcasters design, light and frame a studio virtually, before spending time and money on a real set.",
+      caption: "Plan the scene before you roll: StudioSim lets filmmakers design, light and frame any location virtually, before spending time and money on a real set.",
       points: ["Problem solved: expensive on-set trial and error", "FR-01 → FR-05 delivered · NFR-01 → NFR-04 designed in", "Agile Scrum + Prototyping · future scope already prototyped"],
       note: "To conclude: StudioSim moves the expensive mistakes off the set and onto the screen, where they are free. The set builder, lighting and camera simulators, podcast acoustics, shot list, call sheet and budget deliver FR-01 to FR-05, built with Agile Scrum and prototyping over six sprints. Plan the shoot before you roll. Thank you — I am happy to take questions." },
   ];
@@ -7552,16 +8019,17 @@ export function App() {
             <div className="mt-4 grid gap-10 lg:mt-8 lg:grid-cols-[1.02fr_1fr] lg:gap-14">
               <div className="ss-fade-up lg:pt-4">
                 <p className="ss-kicker flex items-center gap-3 text-[var(--accent)]">
-                  <span>01 — The studio, before the studio</span>
+                  <span>01 — Cinema, planned before the shoot</span>
                   <span aria-hidden className="h-px flex-1 bg-[var(--border-strong)]" />
                 </p>
                 <h1 className="font-display mt-5 text-[44px] font-medium leading-[1.02] sm:text-[64px]">
-                  Plan the shoot<br />before you <em className="text-[var(--accent)]">roll.</em>
+                  Plan the scene<br />before you <em className="text-[var(--accent)]">roll.</em>
                 </h1>
                 <p className="mt-5 max-w-md text-[15.5px] leading-relaxed text-[var(--dim)]">
-                  Block cast, cameras and lights on a floor plan, preview the exact frame,
-                  then walk on set with a shot list and call sheet — mistakes made here
-                  are free; on set they are not.
+                  Forest, street, rooftop, rainy alley or any room — block actors, cameras
+                  and motivated light wherever the scene lives, preview the exact frame in
+                  2.39:1, then walk on set with a shot list and call sheet. Mistakes made
+                  here are free; on set they are not.
                 </p>
                 <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-3">
                   <button type="button" className={`${btnActive} px-7 py-3 text-[15px]`}
@@ -7581,12 +8049,12 @@ export function App() {
                 </div>
                 {/* Contents index, not chips */}
                 <dl className="mt-10 max-w-md">
-                  {[[`${BODIES.length}`, "camera bodies, real sensors and mounts"],
+                  {[[`${ENVIRONMENTS.length}`, "cinematic locations — forest to neon city"],
+                    [`${CINE_LOOKS.length}`, "cinematic looks — neo-noir to golden hour"],
+                    [`${BODIES.length}`, "camera bodies, real sensors and mounts"],
                     [`${LENSES.length}`, "attachable lenses, crop-checked"],
-                    ["5", "lighting presets — Rembrandt to three-point"],
-                    ["RT60", "podcast acoustics and echo score"],
-                    ["PDF", "shot list and call sheet for the crew"],
-                    ["3D + AI", "orbit preview and lighting assistant — Future Scope"]].map(([n, d]) => (
+                    ["2.39:1", "aspect guides, shot sizes ECU to EWS"],
+                    ["PDF", "shot list and call sheet for the crew"]].map(([n, d]) => (
                     <div key={d} className="flex items-baseline gap-4 border-t border-[var(--border)] py-2 last:border-b">
                       <dt className="w-16 shrink-0 font-mono text-[13px] font-semibold text-[var(--accent)]">{n}</dt>
                       <dd className="text-[13.5px] text-[var(--dim)]">{d}</dd>
@@ -7634,6 +8102,48 @@ export function App() {
               </div>
             </div>
 
+            <section aria-label="Cinematic locations" className="mt-16">
+              <div className="flex flex-wrap items-baseline gap-4 border-t-2 border-[var(--ink)] pt-4">
+                <span className="ss-kicker text-[var(--accent)]">02</span>
+                <h2 className="font-display text-[27px] font-semibold">Shoot anywhere</h2>
+                <span className="hidden font-mono text-[11.5px] text-[var(--dim)] sm:block">
+                  ten locations · motivated light · Future Scope extension</span>
+              </div>
+              <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-[var(--dim)]">
+                StudioSim is not a photoshoot-studio toy. Pick a place and the plan, the Frame
+                and the 3D preview re-dress themselves — sun through forest canopy, neon
+                practicals, rain in the backlight — with time-of-day, fog, rain and dust
+                under your hand.
+              </p>
+              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                {ENVIRONMENTS.map((e) => (
+                  <button key={e.id} type="button"
+                    aria-label={`Start a scene in ${e.label} — ${e.template}`}
+                    className="card-lift group border border-[var(--border-strong)] bg-[var(--surface)] p-2 pb-3 text-left hover:border-[var(--ink)]"
+                    onClick={() => { loadDoc(templateDoc(e.template), null); flash(`${e.template} loaded — ${e.motivated}`); }}>
+                    <span aria-hidden className="block h-16 overflow-hidden border border-[var(--border)]"
+                      style={{ background: `linear-gradient(180deg, ${e.sky[0]} 0%, ${e.sky[1]} 58%, ${e.ground[0]} 58%, ${e.ground[1]} 100%)` }}>
+                      <span className="mt-2 block px-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.55)]">
+                        {hourLabel(e.hour)} · {e.tod}</span>
+                    </span>
+                    <span className="font-display mt-2 block px-1 text-[16.5px] font-semibold leading-tight">{e.label}</span>
+                    <span className="mt-0.5 block px-1 text-[11.5px] leading-snug text-[var(--dim)]">{e.desc}</span>
+                    <span className="mt-1.5 block px-1 text-[11.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-4 group-hover:text-[var(--text)]">
+                      Block this scene →</span>
+                  </button>
+                ))}
+              </div>
+              <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1.5" role="group" aria-label="Cinematic looks">
+                <span className="font-mono text-[10.5px] font-bold uppercase tracking-[0.14em] text-[var(--accent)]">Looks</span>
+                {CINE_LOOKS.map((look) => (
+                  <span key={look.id} className="inline-flex items-center gap-1.5 rounded-[3px] bg-[var(--surface)] px-2.5 py-1 text-[12px] font-semibold ring-1 ring-[var(--border)]">
+                    <span aria-hidden className="h-3 w-3 rounded-[2px] ring-1 ring-black/25" style={{ background: look.tint }} />
+                    {look.name}</span>
+                ))}
+                <span className="text-[12px] text-[var(--dim)]">— apply them in the Studio tab, on any location.</span>
+              </div>
+            </section>
+
             {pendingDraft && (
               <div className="mt-12 flex flex-wrap items-center gap-2 rounded-[3px] border border-[var(--accent-bright)] bg-[var(--accent-soft)] px-5 py-4 text-[13.5px] font-medium text-[#7c4a12]" role="status">
                 <span className="min-w-0 flex-1">Unsaved work recovered from this browser — “{pendingDraft.doc.scene.name}”
@@ -7652,7 +8162,7 @@ export function App() {
             {recentSets.some((r) => scenesQuery.data?.scenes.some((sv) => sv.id === r.id)) && (
               <section aria-label="Recently opened sets" className="mt-14">
                 <div className="flex items-baseline gap-4 border-t-2 border-[var(--ink)] pt-4">
-                  <span className="ss-kicker text-[var(--accent)]">02</span>
+                  <span className="ss-kicker text-[var(--accent)]">↺</span>
                   <h2 className="font-display text-[27px] font-semibold">Recently opened</h2>
                   <span className="hidden font-mono text-[11.5px] text-[var(--dim)] sm:block">pick up where you left off</span>
                 </div>
@@ -7683,7 +8193,7 @@ export function App() {
 
             <section aria-label="Your saved sets" className="mt-16">
               <div className="flex items-baseline gap-4 border-t-2 border-[var(--ink)] pt-4">
-                <span className="ss-kicker text-[var(--accent)]">02</span>
+                <span className="ss-kicker text-[var(--accent)]">03</span>
                 <h2 className="font-display text-[27px] font-semibold">Your sets</h2>
                 <span className="font-mono text-[11.5px] text-[var(--dim)]">
                   {scenesQuery.data ? `${scenesQuery.data.scenes.length} saved · most recent first` : "Loading…"}</span>
@@ -7789,7 +8299,7 @@ export function App() {
 
             <section id="templates-section" aria-label="Templates" className="mt-16 scroll-mt-4">
               <div className="flex items-baseline gap-4 border-t-2 border-[var(--ink)] pt-4">
-                <span className="ss-kicker text-[var(--accent)]">03</span>
+                <span className="ss-kicker text-[var(--accent)]">04</span>
                 <h2 className="font-display text-[27px] font-semibold">Start from a template</h2>
                 <span className="hidden font-mono text-[11.5px] text-[var(--dim)] sm:block">ready-blocked sets — make them yours</span>
               </div>
@@ -7821,7 +8331,7 @@ export function App() {
                 <div className="flex flex-wrap items-end gap-x-10 gap-y-5">
                   <div className="min-w-0 flex-1">
                     <p className="ss-kicker flex items-center gap-3 text-[#f5b95e]">
-                      <span>04 — Next Level · Future Scope demo</span>
+                      <span>05 — Next Level · Future Scope demo</span>
                       <span aria-hidden className="h-px w-16 bg-[#f5b95e]/40" />
                     </p>
                     <h2 className="font-display mt-3 text-[34px] font-medium leading-tight">Shock the class, <em className="text-[#f5b95e]">honestly.</em></h2>
@@ -7875,7 +8385,7 @@ export function App() {
               <div className="ss-rule-double" aria-hidden />
               <div className="flex flex-wrap items-start gap-x-10 gap-y-5 pt-6">
                 <div className="min-w-0 flex-1">
-                  <p className="ss-kicker text-[var(--accent)]">05 — Chapter 1 · Software Development Approach</p>
+                  <p className="ss-kicker text-[var(--accent)]">06 — Chapter 1 · Software Development Approach</p>
                   <h2 className="font-display mt-2.5 text-[30px] font-medium leading-tight">Built to the project chapter</h2>
                   <p className="mt-2 max-w-xl text-[14px] leading-relaxed text-[var(--dim)]">
                     Agile Scrum with prototyping, FR-01–FR-05, roles and revocable sharing, and the
@@ -8250,6 +8760,22 @@ export function App() {
 
         {/* plan — blueprint canvas, floating tools */}
         <section aria-label="Floor plan" data-col="3" className={`${mobilePanel === "plan" ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col p-2.5 lg:flex lg:p-3.5 lg:pl-2`}>
+          {/* Cinematic location picker — any place, not just a studio */}
+          <div className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="group" aria-label="Cinematic environment — choose a location">
+            <span className="shrink-0 font-mono text-[10.5px] font-bold uppercase tracking-[0.14em] text-[var(--accent)]">
+              Location<span className="ml-1 hidden font-semibold normal-case tracking-normal text-[var(--dim)] xl:inline">· Future Scope</span>
+            </span>
+            {ENVIRONMENTS.map((e) => (
+              <button key={e.id} type="button" disabled={!canEdit} aria-pressed={curEnv.id === e.id}
+                aria-label={`Set location to ${e.label}`}
+                title={`${e.label} — ${e.desc}`}
+                className={`shrink-0 rounded-[3px] px-2.5 py-1.5 text-[12px] font-bold ring-1 transition-colors disabled:opacity-45 ${curEnv.id === e.id
+                  ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+                  : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
+                onClick={() => applyEnvironment(e)}>{e.short}</button>
+            ))}
+            <span className="ml-1 hidden shrink-0 text-[11.5px] font-medium text-[var(--dim)] 2xl:block">{curEnv.motivated}</span>
+          </div>
           <div className="relative min-h-0 flex-1 overflow-hidden rounded-[4px] ring-1 ring-[#d5c8a9]"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
@@ -8342,7 +8868,7 @@ export function App() {
                   fill="#fffdf7" fillOpacity="0.96" stroke="#d5c8a9" strokeWidth="0.09" />
                 <text x="0" y={-scene.roomW / 2 - 1.18} textAnchor="middle" fontSize="0.95" fontWeight="700"
                   letterSpacing="0.05" fill="#6d5a38" fontFamily="var(--font-mono)">
-                  ROOM {ftToM(scene.roomL).toFixed(1)} × {ftToM(scene.roomW).toFixed(1)} m · ceiling {ftToM(scene.roomH).toFixed(1)} m
+                  {curEnv.label.toUpperCase()} · {ftToM(scene.roomL).toFixed(1)} × {ftToM(scene.roomW).toFixed(1)} m{curEnv.exterior ? "" : ` · ceiling ${ftToM(scene.roomH).toFixed(1)} m`} · {hourLabel(scene.todHour ?? curEnv.hour)}
                 </text>
                 {/* left dimension */}
                 <g stroke="#9a7d4a" strokeWidth="0.09">
@@ -8366,6 +8892,39 @@ export function App() {
                     fontSize="0.92" fontWeight="800" letterSpacing="0.07" fill="#b23a32">180° LINE</text>
                 </g>
               )}
+              {/* location dressing on the plan — the place reads before the gear */}
+              <g pointerEvents="none">
+                {curEnv.id === "forest" && Array.from({ length: 14 }, (_, i) => {
+                  const x = -scene.roomL / 2 + 1.6 + ((i * 7.3) % (scene.roomL - 3.2));
+                  const y = i % 2 === 0 ? -scene.roomW / 2 + 1.5 + (i % 3) : scene.roomW / 2 - 1.5 - (i % 3);
+                  return <g key={i} opacity="0.5">
+                    <circle cx={x} cy={y} r={1.5 + (i % 3) * 0.45} fill="#5d7d4a" />
+                    <circle cx={x} cy={y} r={0.32} fill="#4a3a28" />
+                  </g>;
+                })}
+                {curEnv.id === "beach" && (<>
+                  <rect x={-scene.roomL / 2} y={-scene.roomW / 2} width={scene.roomL} height={3.4} fill="#7ec3e8" opacity="0.65" />
+                  <path d={`M ${-scene.roomL / 2} ${-scene.roomW / 2 + 3.4} q 3 -0.8 6 0 t 6 0 t 6 0 t 6 0 t 6 0`} fill="none" stroke="#fff" strokeWidth="0.22" opacity="0.8" />
+                </>)}
+                {curEnv.id === "desert" && [0.22, 0.5, 0.78].map((f, i) => (
+                  <path key={i} d={`M ${-scene.roomL / 2} ${-scene.roomW / 2 + scene.roomW * f} q ${scene.roomL / 4} -2.2 ${scene.roomL / 2} 0 t ${scene.roomL / 2} 0`}
+                    fill="none" stroke="#c98f4e" strokeWidth="0.3" opacity="0.55" />))}
+                {(curEnv.id === "neon" || curEnv.id === "rain") && [0.14, 0.36, 0.6, 0.84].map((f, i) => (
+                  <rect key={i} x={-scene.roomL / 2 + scene.roomL * f - 1.7} y={-scene.roomW / 2 + 0.55}
+                    width={3.4} height={0.85} rx={0.18} fill="none"
+                    stroke={["#ff3d9a", "#22d3ee", "#ff7847", "#a78bfa"][i]} strokeWidth="0.24" opacity="0.85" />))}
+                {curEnv.id === "rooftop" && (
+                  <rect x={-scene.roomL / 2 + 0.7} y={-scene.roomW / 2 + 0.7} width={scene.roomL - 1.4} height={scene.roomW - 1.4}
+                    fill="none" stroke="#8a7a5e" strokeWidth="0.34" strokeDasharray="1.4 0.8" opacity="0.7" />)}
+                {(scene.rain ?? 0) > 2 && Array.from({ length: 26 }, (_, i) => {
+                  const x = -scene.roomL / 2 + ((i * 4.7) % scene.roomL);
+                  const y = -scene.roomW / 2 + ((i * 3.1) % scene.roomW);
+                  return <line key={i} x1={x} y1={y} x2={x - 0.35} y2={y + 0.9} stroke="#7aa2c8" strokeWidth="0.12" opacity="0.6" />;
+                })}
+                {(scene.fog ?? 0) > 2 && (
+                  <rect x={-scene.roomL / 2} y={-scene.roomW / 2} width={scene.roomL} height={scene.roomW}
+                    fill="#eef2f6" opacity={(scene.fog ?? 0) / 100 * 0.3} />)}
+              </g>
               {/* living lighting — glow falloff + room brightness respond live */}
               <g pointerEvents="none">
                 <rect x={-scene.roomL / 2} y={-scene.roomW / 2} width={scene.roomL} height={scene.roomW} rx="0.35"
@@ -8402,6 +8961,14 @@ export function App() {
                   ))}
                 </g>
               )}
+              {/* actor blocking marks — tape T-marks, like a real set floor */}
+              <g pointerEvents="none">
+                {sortedItems.filter((i) => i.kind === "cast" && i.label !== "Dog" && !i.label.includes("Crowd")).map((it) => (
+                  <g key={`mark-${it.id}`} transform={`translate(${it.x} ${it.y}) rotate(${it.rot})`} opacity="0.85">
+                    <path d="M -0.85 1.15 H 0.85 M 0 1.15 V 1.95" fill="none" stroke="#c0453e" strokeWidth="0.2" strokeLinecap="round" />
+                  </g>
+                ))}
+              </g>
               <PlanLabelsMemo items={sortedItems} selectedId={selectedId} bounds={planLabelBounds} />
               {drawPreview && (
                 <line x1={drawPreview.x1} y1={drawPreview.y1} x2={drawPreview.x2} y2={drawPreview.y2}
@@ -8547,7 +9114,8 @@ export function App() {
                   exposure={vfCam ? exposureStops(vfCam) : undefined} movingIds={movingIds} />
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pt-2.5 text-[12px] font-medium text-[var(--dim)]">
-                <span>{scene.floor} · {scene.timeOfDay}</span>
+                <span>{curEnv.label} · {hourLabel(scene.todHour ?? curEnv.hour)} · {scene.timeOfDay}
+                  {lookById(scene.lookId) ? ` · ${lookById(scene.lookId)!.name} look` : ""}</span>
                 <label className="ml-auto flex items-center gap-1.5">
                   <input type="checkbox" aria-label="Depth of field" checked={dof} onChange={(e) => setDof(e.target.checked)} /> Depth of field
                 </label>
@@ -8557,6 +9125,28 @@ export function App() {
                 <label className="flex items-center gap-1.5">
                   <input type="checkbox" aria-label="Film grain" checked={grain} onChange={(e) => setGrain(e.target.checked)} /> Film grain
                 </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-1 pt-2">
+                <span className="shrink-0 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--dim)]">Aspect</span>
+                <div className="flex overflow-hidden rounded-[3px] bg-[var(--surface2)] p-0.5" role="group" aria-label="Aspect ratio frame guides">
+                  {ASPECTS.map((a) => (
+                    <button key={a} type="button" disabled={!canEdit} aria-pressed={(scene.aspect ?? "16:9") === a}
+                      aria-label={`Frame aspect ratio ${a}`}
+                      className={`rounded-[3px] px-2 py-1 font-mono text-[11.5px] font-bold disabled:opacity-45 ${(scene.aspect ?? "16:9") === a
+                        ? "bg-[#2c2618] text-[#f5b95e]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                      onClick={() => updateScene({ aspect: a })}>{a}</button>
+                  ))}
+                </div>
+                <span className="shrink-0 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--dim)]">Shot</span>
+                <div className="flex overflow-hidden rounded-[3px] bg-[var(--surface2)] p-0.5" role="group" aria-label="Shot size presets">
+                  {SHOT_SIZES.map(([code, name, ratio, focal, height]) => (
+                    <button key={code} type="button" disabled={!canEdit || !vfCam || !subject}
+                      aria-label={`Frame a ${name.toLowerCase()} (${code}) on the subject`}
+                      title={`${name} — reframes ${vfCam ? vfCam.label : "the camera"} on ${subject ? subject.label : "the subject"}`}
+                      className="rounded-[3px] px-2 py-1 font-mono text-[11.5px] font-bold text-[var(--dim)] hover:bg-[var(--surface)] hover:text-[var(--text)] disabled:opacity-40"
+                      onClick={() => applyShotSize(code, ratio, focal, height)}>{code}</button>
+                  ))}
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 px-1 pt-2">
                 <div className="flex overflow-hidden rounded-[3px] bg-[var(--surface2)] p-0.5" role="group" aria-label="Lighting setup A or B">
@@ -8861,7 +9451,7 @@ export function App() {
                       <label className="mt-3 block">Modifier
                         <select aria-label="Light modifier" className="mt-0.5 w-full" value={selected.modifier ?? "bare"}
                           onChange={(e) => updateItem(selected.id, { modifier: e.target.value })}>
-                          {def.modifiers.map((m) => <option key={m} value={m}>{MODIFIERS[m]!.label} — {MODIFIERS[m]!.note}</option>)}
+                          {[...def.modifiers, ...["flag", "negative", "diffusion", "bounce"].filter((m) => !def.modifiers.includes(m))].map((m) => <option key={m} value={m}>{MODIFIERS[m]!.label} — {MODIFIERS[m]!.note}</option>)}
                         </select></label>
                       <div className={`${panelTitle} mt-4 !text-[var(--dim)]`}>Lighting Lab · setup {activeSlot}</div>
                       <div className="mt-1.5 flex rounded-[3px] bg-[var(--surface2)] p-1" role="group" aria-label="Light mode">
@@ -9205,7 +9795,7 @@ export function App() {
                       <label className="mt-1.5 block">Default Floor
                         <select aria-label="Default floor" className="mt-0.5 w-full" value={scene.floor}
                           onChange={(e) => updateScene({ floor: e.target.value })}>
-                          {["Wood Planks", "Concrete", "Asphalt / Street", "Grass", "Stage Boards", "Tile"].map((f) => <option key={f}>{f}</option>)}
+                          {["Wood Planks", "Concrete", "Asphalt / Street", "Grass", "Forest Floor", "Sand", "Stage Boards", "Tile"].map((f) => <option key={f}>{f}</option>)}
                         </select></label>
                       <label className="mt-1.5 flex items-center justify-between">Wall Colour
                         <input aria-label="Wall colour" type="color" value={scene.wallColor}
@@ -9247,6 +9837,95 @@ export function App() {
                       <button type="button" className="rounded-[3px] border border-[#f5b95e]/50 px-4 py-2 text-[12.5px] font-bold text-[#eec27a] hover:bg-[#2e2617]"
                         onClick={downloadPosterPDF}>Poster PDF</button>
                     </div>
+                  </section>
+                  <section className="rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5" aria-label="Cinema — environments, looks and atmosphere">
+                    <div className={panelTitle}>Cinema · any location, any light</div>
+                    <p className="mt-1 text-[var(--dim)]">
+                      Not just a photoshoot studio — block the scene wherever it lives.
+                      <span className="font-semibold text-[var(--accent)]"> {curEnv.label}:</span> {curEnv.motivated}
+                    </p>
+                    <div className="mt-2.5 grid grid-cols-2 gap-1.5" role="group" aria-label="Cinematic environments">
+                      {ENVIRONMENTS.map((e) => (
+                        <button key={e.id} type="button" disabled={!canEdit} aria-pressed={curEnv.id === e.id}
+                          aria-label={`Switch environment to ${e.label}`}
+                          className={`rounded-[3px] px-2.5 py-2 text-left ring-1 transition-colors disabled:opacity-45 ${curEnv.id === e.id
+                            ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
+                            : "bg-[var(--surface2)] text-[var(--text)] ring-[var(--border)] hover:ring-[var(--border-strong)]"}`}
+                          onClick={() => applyEnvironment(e)}>
+                          <span className="block text-[12.5px] font-bold leading-tight">{e.label}</span>
+                          <span className={`mt-0.5 block text-[11px] leading-snug ${curEnv.id === e.id ? "text-[#e8dcc2]" : "text-[var(--dim)]"}`}>{e.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="mt-3">
+                      <div className="flex items-baseline justify-between">
+                        <label htmlFor="tod-hour" className="font-bold">Time of day</label>
+                        <span className="font-mono text-[12px] font-semibold">{hourLabel(scene.todHour ?? curEnv.hour)} · {scene.timeOfDay}</span>
+                      </div>
+                      <input id="tod-hour" type="range" min={0} max={24} step={0.25} disabled={!canEdit}
+                        aria-label="Time of day in hours" className="w-full"
+                        value={scene.todHour ?? curEnv.hour}
+                        onChange={(ev) => {
+                          const h = Number(ev.target.value);
+                          const tod = todFromHour(h);
+                          updateScene({ todHour: h, timeOfDay: tod,
+                            sunHeight: Math.round(clampN(Math.sin((h - 6) / 12 * Math.PI) * 62, 2, 68)),
+                            sunIntensity: tod === "Night" ? 0 : tod === "Golden Hour" ? 88 : tod === "Dusk" ? 34 : 86 });
+                        }} />
+                      <div className="flex justify-between font-mono text-[10.5px] text-[var(--dim)]">
+                        <span>12 AM</span><span>sunrise</span><span>noon</span><span>golden</span><span>midnight</span>
+                      </div>
+                    </div>
+                    <div className="mt-3 space-y-1.5">
+                      {([["fog", "Fog / haze"], ["rain", "Rain"], ["dust", "Dust in the air"]] as const).map(([key, label]) => (
+                        <div key={key} className="flex items-center gap-2">
+                          <label htmlFor={`atmo-${key}`} className="w-28 shrink-0 font-medium text-[var(--dim)]">{label}</label>
+                          <input id={`atmo-${key}`} type="range" min={0} max={100} step={1} disabled={!canEdit}
+                            aria-label={`${label} amount`} className="min-w-0 flex-1"
+                            value={scene[key] ?? 0}
+                            onChange={(ev) => updateScene({ [key]: Number(ev.target.value) })} />
+                          <span className="w-10 shrink-0 text-right font-mono text-[12px] font-semibold">{scene[key] ?? 0}%</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className={`${panelTitle} mt-4`}>Cinematic Looks</div>
+                    <p className="mt-1 text-[var(--dim)]">One click re-rigs key/fill/rim, gels, atmosphere and grade around {subject ? subject.label : "your actor"}.</p>
+                    <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label="Cinematic looks presets">
+                      {CINE_LOOKS.map((look) => (
+                        <button key={look.id} type="button" disabled={!canEdit}
+                          aria-pressed={scene.lookId === look.id}
+                          aria-label={`Apply ${look.name} cinematic look`}
+                          className={`rounded-[3px] px-2.5 py-2 text-left ring-1 transition-colors disabled:opacity-45 ${scene.lookId === look.id
+                            ? "bg-[#96450a] text-[#fff7e8] ring-transparent"
+                            : "bg-[var(--accent-soft)] text-[var(--text)] ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] hover:bg-[#fbe3ba]"}`}
+                          onClick={() => applyLook(look)}>
+                          <span className="flex items-center gap-1.5 text-[12.5px] font-bold leading-tight">
+                            <span aria-hidden className="h-3 w-3 shrink-0 rounded-[2px] ring-1 ring-black/25" style={{ background: look.tint }} />
+                            {look.name}</span>
+                          <span className={`mt-0.5 block text-[11px] leading-snug ${scene.lookId === look.id ? "text-[#ffe9cf]" : "text-[var(--dim)]"}`}>{look.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {scene.lookId && (
+                      <button type="button" className={`${btn} mt-2 !px-0`} disabled={!canEdit}
+                        aria-label="Clear the cinematic look grade"
+                        onClick={() => updateScene({ lookId: "" })}>Clear look grade</button>
+                    )}
+                    <div className={`${panelTitle} mt-4`}>Camera movement</div>
+                    <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Camera movement presets in Studio tab">
+                      {([["dolly", "Dolly-in"], ["pan", "Pan"], ["orbit", "Orbit"], ["tracking", "Tracking"],
+                        ["handheld", "Handheld"], ["crane", "Crane"], ["walk", "Actor walk"]] as const).map(([kind, label]) => (
+                        <button key={kind} type="button" disabled={!canEdit}
+                          aria-label={`Apply ${label.toLowerCase()} camera movement and play`}
+                          className="rounded-[3px] bg-[var(--accent-soft)] px-3 py-1.5 text-[12.5px] font-bold text-[var(--accent)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)] hover:bg-[#fbe3ba] disabled:opacity-45"
+                          onClick={() => applyMovePreset(kind)}>{label}</button>
+                      ))}
+                    </div>
+                    <p className="mt-2 text-[12px] leading-snug text-[var(--dim)]">
+                      Actor T-marks and the 180° line are drawn on the plan — keep cameras on one
+                      side of the axis. Environments &amp; Looks are a Next Level extension;
+                      Chapter 1 FR-01–FR-05 are unchanged.
+                    </p>
                   </section>
                   <section className="rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5">
                     <div className={panelTitle}>AI Lighting Assistant · Future Scope demo</div>
@@ -9501,7 +10180,7 @@ export function App() {
             <span aria-hidden className={`h-2 w-2 rounded-full bg-[#ff3b30] ${playing ? "ss-rec" : "opacity-35"}`} />
             {fmtTC(time)}</span>
           <span className="hidden shrink-0 items-center gap-1 xl:flex" role="group" aria-label="Camera movement presets">
-            {([["dolly", "Dolly-in"], ["pan", "Pan"], ["orbit", "Orbit"], ["walk", "Actor walk"]] as const).map(([kind, label]) => (
+            {([["dolly", "Dolly-in"], ["pan", "Pan"], ["orbit", "Orbit"], ["tracking", "Tracking"], ["handheld", "Handheld"], ["crane", "Crane"], ["walk", "Actor walk"]] as const).map(([kind, label]) => (
               <button key={kind} type="button" disabled={!canEdit}
                 aria-label={`Apply ${label.toLowerCase()} camera movement preset and play`}
                 title={`${label} — one-click camera move, plays live (Future Scope demo)`}
