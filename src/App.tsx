@@ -6405,10 +6405,10 @@ export function App() {
   const postLoginRef = useRef<"home" | "editor">("editor");
   const [authTransition, setAuthTransition] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<number | null>(null);
-  /* Login is the starting screen: a signed-out visit opens on the animated
-     login landing; a persisted session skips straight to Home. */
-  const [screen, setScreen] = useState<"home" | "editor" | "features" | "about" | "contact" | "faq" | "login">(
-    () => (readStoredSession() ? "home" : "login"));
+  /* Official website start: everyone opens on the product homepage.
+     Sign-in is a dedicated page reached from the nav / CTAs, never a
+     login wall in front of the site. */
+  const [screen, setScreen] = useState<"home" | "editor" | "features" | "about" | "contact" | "faq" | "login">("home");
   const [navOpen, setNavOpen] = useState(false);
   const [contact, setContact] = useState({ name: "", email: "", subject: "", message: "" });
   const [contactErrors, setContactErrors] = useState<Record<string, string>>({});
@@ -6702,12 +6702,13 @@ export function App() {
     applySession(null);
     setClientViewOnly(false); setActiveShareToken(null);
     postLoginRef.current = "editor";
-    setScreen("login");
-    flash("Signed out — sign in, one-tap a demo role, or browse as guest.");
+    setNavOpen(false);
+    setScreen("home");
+    flash("Signed out. You are back on the StudioSim homepage.");
     if (token) { try { await api.authLogout({ token }); } catch { /* already gone */ } }
   };
-  const goLogin = (land: "home" | "editor" = "home") => {
-    postLoginRef.current = land; setAuthError(""); setNavOpen(false); setScreen("login");
+  const goLogin = (land: "home" | "editor" = "home", mode: "signin" | "register" = "signin") => {
+    postLoginRef.current = land; setAuthMode(mode); setAuthError(""); setNavOpen(false); setScreen("login");
   };
   /* Validate a restored session once on load: expired/revoked/deactivated
      falls back to signed-out safely instead of trusting localStorage. */
@@ -6717,7 +6718,7 @@ export function App() {
     let live = true;
     api.authMe({ token: stored.token }).then((r) => {
       if (!live) return;
-      if (!r.user) { applySession(null); setScreen("login"); flash("Your session expired — please sign in again."); }
+      if (!r.user) { applySession(null); setScreen("home"); flash("Your session expired — please sign in again from the top right."); }
       else if (r.user.role !== stored.user.role || r.user.name !== stored.user.name)
         applySession({ ...stored, user: r.user });
     }).catch(() => { /* offline — keep the local session until expiry */ });
@@ -7322,7 +7323,7 @@ export function App() {
       if (!session) {
         const reviewer = DEMO_ACCOUNTS.find((a) => a.role === "reviewer")!;
         const ok = await signInWith(reviewer.email, DEMO_PASSWORD, "editor");
-        if (!ok) { flash("Share code accepted, but Reviewer demo sign-in failed — sign in from the Login page."); return; }
+        if (!ok) { flash("Share code accepted, but Reviewer demo sign-in failed — sign in from the sign-in page."); return; }
       } else if (role !== "reviewer") setClientViewOnly(true);
       loadDoc(parsed, r.sceneId);
       setActiveShareToken(shareCodeInput.trim());
@@ -8435,19 +8436,22 @@ export function App() {
     if (pg === "login") { goLogin("editor"); return; }
     setScreen(pg);
   };
-  const goTemplates = () => {
-    setNavOpen(false); setScreen("home");
-    setTimeout(() => document.getElementById("templates-section")?.scrollIntoView({ behavior: "smooth", block: "start" }), 90);
+  const goSection = (id: string) => {
+    setNavOpen(false);
+    if (screen !== "home") setScreen("home");
+    window.setTimeout(() => document.getElementById(id)?.scrollIntoView({
+      behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start",
+    }), screen === "home" ? 30 : 110);
   };
+  const goTemplates = () => goSection("templates-section");
   const navItems: { key: string; label: string; active: boolean; go: () => void }[] = [
-    { key: "home", label: "Home", active: screen === "home", go: () => goPage("home") },
-    { key: "studio", label: "Studio", active: screen === "editor", go: () => goPage("editor") },
+    { key: "product", label: "Product", active: screen === "features", go: () => goSection("features-section") },
+    { key: "environments", label: "Environments", active: false, go: () => goSection("environments-section") },
     { key: "templates", label: "Templates", active: false, go: goTemplates },
-    { key: "features", label: "Features", active: screen === "features", go: () => goPage("features") },
-    { key: "project", label: "Project", active: modal === "project", go: () => { setNavOpen(false); setModal("project"); } },
-    { key: "about", label: "About Us", active: screen === "about", go: () => goPage("about") },
-    { key: "contact", label: "Contact Us", active: screen === "contact", go: () => goPage("contact") },
-    { key: "faq", label: "Help / FAQ", active: screen === "faq", go: () => goPage("faq") },
+    { key: "roles", label: "Roles", active: false, go: () => goSection("roles-section") },
+    { key: "about", label: "About", active: screen === "about", go: () => goPage("about") },
+    { key: "contact", label: "Contact", active: screen === "contact", go: () => goPage("contact") },
+    { key: "help", label: "Help", active: screen === "faq", go: () => goPage("faq") },
   ];
   /* Signed-in chip (name + role badge) / Login entry, shared by navs. */
   const sessionChip = session ? (
@@ -8463,9 +8467,9 @@ export function App() {
         onClick={() => void signOut()}>Sign out</button>
     </span>
   ) : (
-    <button type="button" aria-label="Login to StudioSim" onClick={() => goLogin("editor")}
+    <button type="button" aria-label="Sign in to StudioSim" onClick={() => goLogin("editor")}
       className="shrink-0 rounded-[3px] border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-2 text-[13px] font-bold text-[var(--accent)] hover:bg-[#fbe3ba] sm:px-4">
-      Login</button>
+      Sign in</button>
   );
   /* Global search: saved sets, templates, library gear, bodies, lenses, pages. */
   interface SearchHit { key: string; group: string; title: string; sub: string; run: () => void }
@@ -8575,96 +8579,158 @@ export function App() {
     `whitespace-nowrap px-2 py-2 text-[13px] font-bold underline underline-offset-[6px] ${
       active ? "text-[var(--accent)] decoration-[var(--accent-bright)] decoration-2"
         : "text-[var(--dim)] decoration-transparent hover:text-[var(--text)] hover:decoration-[var(--accent-bright)]"}`;
+  const initials = session
+    ? session.user.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "S"
+    : "";
   const siteNav = (
-    <header className={`sticky top-0 z-40 flex-none border-b-2 border-[var(--ink)] bg-[var(--surface)] pt-safe transition-shadow duration-200 ${navScrolled ? "shadow-[0_6px_0_rgba(29,25,18,0.08)]" : ""}`}>
-      <div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-4 sm:px-6">
-        <button type="button" aria-label="StudioSim — go to home" onClick={() => goPage("home")}
-          className={`flex shrink-0 items-center gap-2.5 pr-1 text-left transition-[padding] duration-200 ease-out ${navScrolled ? "py-1.5" : "py-2.5"}`}>
-          <LogoMark size={navScrolled ? 30 : 38} />
+    <header className={`sticky top-0 z-40 flex-none border-b border-[var(--border-strong)] bg-[var(--surface)] pt-safe transition-shadow duration-200 ${navScrolled ? "shadow-[0_8px_24px_rgba(29,25,18,0.10)]" : ""}`}>
+      <div className="mx-auto flex w-full max-w-7xl items-center gap-2 px-4 sm:gap-3 sm:px-6">
+        <button type="button" aria-label="StudioSim — go to homepage" onClick={() => goPage("home")}
+          className="flex shrink-0 items-center gap-2.5 py-2.5 pr-1 text-left">
+          <LogoMark size={36} />
           <span className="leading-none">
-            <span className={`font-display block font-semibold transition-[font-size] duration-200 ease-out ${navScrolled ? "text-[19px]" : "text-[23px]"}`}>StudioSim</span>
-            <span className={`ss-kicker mt-1 block !text-[8.5px] text-[var(--accent)] transition-opacity duration-200 ${navScrolled ? "hidden" : ""}`}>Virtual studio</span>
+            <span className="font-display block text-[22px] font-semibold">StudioSim</span>
+            <span className="mt-1 hidden text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--dim)] min-[480px]:block">
+              Cinematic scene simulator</span>
           </span>
         </button>
-        <nav aria-label="Main navigation" className="ml-auto hidden items-center lg:flex">
+        <nav aria-label="Main navigation" className="ml-4 hidden items-center xl:flex">
           {navItems.map((n) => (
             <button key={n.key} type="button" aria-current={n.active ? "page" : undefined}
               className={navLinkCls(n.active)} onClick={n.go}>{n.label}</button>
           ))}
         </nav>
-        <button type="button" aria-label="Search sets, templates and gear (Ctrl K)"
-          title="Search sets, templates, gear, bodies and lenses (Ctrl/⌘+K)"
-          className="ml-auto hidden shrink-0 items-center gap-2 rounded-[3px] border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-[13px] font-bold text-[var(--dim)] hover:border-[var(--ink)] hover:text-[var(--text)] min-[560px]:flex lg:ml-3"
-          onClick={() => { setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}>
-          <IconMemo name="search" size={15} />
-          <span className="hidden xl:inline">Search</span>
-          <span aria-hidden className="ss-kbd hidden xl:inline">⌘K</span>
-        </button>
-        <button type="button" aria-label="Present to class — presentation mode" onClick={openPresentation}
-          className="flex shrink-0 items-center gap-1.5 rounded-[3px] border border-[var(--ink)] bg-[#171310] px-4 py-2 text-[13px] font-bold text-[#f5b95e] hover:bg-[var(--accent)] hover:text-[#fff8ec]">
-          <IconMemo name="present" size={15} /><span className="hidden sm:inline">Present to Class</span><span className="sm:hidden">Present</span>
-        </button>
-        {sessionChip}
-        <button type="button" aria-label={navOpen ? "Close navigation menu" : "Open navigation menu"}
-          aria-expanded={navOpen} aria-haspopup="true" onClick={() => setNavOpen(!navOpen)}
-          className="grid h-10 w-10 shrink-0 place-items-center rounded-[3px] text-[var(--text)] hover:bg-[var(--surface2)] lg:hidden">
-          <IconMemo name={navOpen ? "close" : "menu"} size={22} />
-        </button>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <button type="button" aria-label="Search sets, templates and gear (Ctrl K)"
+            title="Search sets, templates, gear, bodies and lenses (Ctrl/⌘+K)"
+            className="hidden h-10 w-10 place-items-center rounded-[3px] text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] lg:grid"
+            onClick={() => { setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}>
+            <IconMemo name="search" size={18} />
+          </button>
+          {session ? (<>
+            <span className="flex items-center gap-2.5" title={`${session.user.email} — signed in as ${ROLE_LABEL[session.user.role]}`}>
+              <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--ink)] text-[12px] font-bold text-[#f5b95e]">{initials}</span>
+              <span className="hidden leading-tight min-[900px]:block">
+                <span className="block max-w-36 truncate text-[13px] font-bold">{session.user.name}</span>
+                <span className="block text-[11px] font-semibold text-[var(--dim)]">{ROLE_LABEL[session.user.role]}</span>
+              </span>
+            </span>
+            <button type="button" className={`${btnActive} px-3.5 sm:px-5`} onClick={() => goPage("editor")}>Open Studio</button>
+            <button type="button" aria-label={`Sign out ${session.user.name}`}
+              className="hidden px-2 py-2 text-[13px] font-bold text-[var(--dim)] hover:text-[var(--text)] min-[900px]:block"
+              onClick={() => void signOut()}>Sign out</button>
+          </>) : (<>
+            <button type="button" aria-label="Sign in to StudioSim"
+              className="hidden px-2.5 py-2 text-[13.5px] font-bold text-[var(--text)] hover:text-[var(--accent)] sm:block"
+              onClick={() => goLogin("editor")}>Sign in</button>
+            <button type="button" aria-label="Get started with StudioSim — create a free account"
+              className={`${btnActive} px-4 sm:px-5`} onClick={() => goLogin("editor", "register")}>Get started</button>
+          </>)}
+          <button type="button" aria-label={navOpen ? "Close navigation menu" : "Open navigation menu"}
+            aria-expanded={navOpen} aria-haspopup="true" onClick={() => setNavOpen(!navOpen)}
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-[3px] text-[var(--text)] hover:bg-[var(--surface2)] xl:hidden">
+            <IconMemo name={navOpen ? "close" : "menu"} size={22} />
+          </button>
+        </div>
       </div>
       {navOpen && (
-        <nav aria-label="Main navigation — mobile" className="ss-pop border-t border-[var(--border)] bg-[var(--surface)] lg:hidden">
-          <div className="mx-auto grid w-full max-w-6xl grid-cols-2 px-4 py-2 sm:px-6">
-            {navItems.map((n, i) => (
+        <nav aria-label="Main navigation — mobile" className="ss-pop border-t border-[var(--border)] bg-[var(--surface)] xl:hidden">
+          <div className="mx-auto grid w-full max-w-7xl grid-cols-2 px-4 py-2 sm:px-6">
+            {navItems.map((n) => (
               <button key={n.key} type="button" aria-current={n.active ? "page" : undefined}
-                className={`flex items-baseline gap-2.5 border-b border-[var(--border)] px-1 py-3 text-left text-[14px] font-bold ${
+                className={`border-b border-[var(--border)] px-1 py-3 text-left text-[14.5px] font-bold ${
                   n.active ? "text-[var(--accent)]" : "text-[var(--text)]"}`}
-                onClick={n.go}>
-                <span aria-hidden className="font-mono text-[10.5px] font-semibold text-[var(--faint)]">{String(i + 1).padStart(2, "0")}</span>
-                {n.label}
-              </button>
+                onClick={n.go}>{n.label}</button>
             ))}
+            <button type="button" className="border-b border-[var(--border)] px-1 py-3 text-left text-[14.5px] font-bold"
+              onClick={() => { setNavOpen(false); openPresentation(); }}>Present to Class</button>
           </div>
           <button type="button" className="flex w-full items-center gap-2.5 border-t border-[var(--border)] px-4 py-3 text-left text-[14px] font-bold sm:px-6"
             onClick={() => { setNavOpen(false); setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}>
             <IconMemo name="search" size={16} /> Search sets, templates and gear</button>
-          <div className="flex items-center justify-between gap-3 border-t border-[var(--border)] px-4 py-3 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] px-4 py-3.5 sm:px-6">
             {session ? (<>
-              <span className="min-w-0 text-[13.5px]"><strong className="block truncate">{session.user.name}</strong>
-                <span className="text-[var(--dim)]">{session.user.email} · {ROLE_LABEL[session.user.role]}</span></span>
-              <button type="button" className={btnActive} onClick={() => void signOut()}>Sign out</button>
+              <span className="flex min-w-0 items-center gap-2.5">
+                <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--ink)] text-[12px] font-bold text-[#f5b95e]">{initials}</span>
+                <span className="min-w-0 text-[13.5px]"><strong className="block truncate">{session.user.name}</strong>
+                  <span className="text-[var(--dim)]">{ROLE_LABEL[session.user.role]} · {session.user.email}</span></span>
+              </span>
+              <span className="flex gap-2">
+                <button type="button" className={btnActive} onClick={() => goPage("editor")}>Open Studio</button>
+                <button type="button" className="rounded-[3px] border border-[var(--border-strong)] px-4 py-2 text-[13px] font-bold" onClick={() => void signOut()}>Sign out</button>
+              </span>
             </>) : (<>
-              <span className="text-[13.5px] text-[var(--dim)]">Browsing as a guest — the Studio needs a sign-in.</span>
-              <button type="button" className={btnActive} onClick={() => goLogin("editor")}>Login</button>
+              <span className="text-[13.5px] text-[var(--dim)]">Free for the class demo — demo roles included.</span>
+              <span className="flex gap-2">
+                <button type="button" className="rounded-[3px] border border-[var(--border-strong)] px-4 py-2 text-[13px] font-bold" onClick={() => goLogin("editor")}>Sign in</button>
+                <button type="button" className={btnActive} onClick={() => goLogin("editor", "register")}>Get started</button>
+              </span>
             </>)}
           </div>
         </nav>
       )}
     </header>
   );
+  const footerCol = (title: string, links: { label: string; go?: () => void; href?: string }[]) => (
+    <nav aria-label={`Footer — ${title}`}>
+      <h3 className="text-[12px] font-bold uppercase tracking-[0.14em] text-[var(--dim)]">{title}</h3>
+      <ul className="mt-3 space-y-1">
+        {links.map((l) => (
+          <li key={l.label}>
+            {l.href ? (
+              <a href={l.href} target="_blank" rel="noreferrer"
+                className="inline-block py-1 text-[13.5px] font-semibold text-[var(--text)] underline decoration-transparent underline-offset-4 hover:text-[var(--accent)] hover:decoration-[var(--accent-bright)]">
+                {l.label} ↗</a>
+            ) : (
+              <button type="button" onClick={l.go}
+                className="py-1 text-left text-[13.5px] font-semibold text-[var(--text)] underline decoration-transparent underline-offset-4 hover:text-[var(--accent)] hover:decoration-[var(--accent-bright)]">
+                {l.label}</button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
   const siteFooter = (
-    <footer className="mt-16">
-      <div className="ss-rule-double" aria-hidden />
-      <div className="flex flex-wrap items-start gap-x-12 gap-y-6 pt-6">
-        <div className="min-w-0">
-          <p className="flex items-center gap-2.5"><LogoMark size={30} />
-            <span className="font-display text-[20px] font-semibold">StudioSim</span></p>
-          <p className="mt-2.5 font-mono text-[11px] leading-relaxed text-[var(--dim)]">
-            Dhyey V. Seta · ku2407u1042<br />
-            B.Tech CSE Cybersecurity, Karnavati University<br />
-            plan the shoot before you roll
+    <footer className="mt-20 border-t-2 border-[var(--ink)] pb-4 pt-10">
+      <div className="grid gap-10 md:grid-cols-[1.4fr_1fr_1fr_1fr]">
+        <div>
+          <p className="flex items-center gap-2.5"><LogoMark size={34} />
+            <span className="font-display text-[22px] font-semibold">StudioSim</span></p>
+          <p className="mt-3 max-w-xs text-[13.5px] leading-relaxed text-[var(--dim)]">
+            The cinematic scene and lighting simulator. Plan the scene before you roll —
+            in any location, with real cameras, lenses and motivated light.
+          </p>
+          <p className="mt-4 text-[12.5px] leading-relaxed text-[var(--dim)]">
+            Built by <strong className="text-[var(--text)]">Dhyey V. Seta</strong> (ku2407u1042)<br />
+            B.Tech CSE Cybersecurity, Karnavati University
           </p>
         </div>
-        <nav aria-label="Footer navigation" className="flex max-w-md flex-wrap items-center gap-x-1 gap-y-0.5">
-          {navItems.map((n) => (
-            <button key={n.key} type="button" aria-current={n.active ? "page" : undefined}
-              className={navLinkCls(n.active)} onClick={n.go}>{n.label}</button>
-          ))}
-          <button type="button" className={navLinkCls(false)} onClick={openPresentation}>Present to Class</button>
-        </nav>
+        {footerCol("Product", [
+          { label: "Features", go: () => goPage("features") },
+          { label: "Environments", go: () => goSection("environments-section") },
+          { label: "Templates", go: goTemplates },
+          { label: "Roles", go: () => goSection("roles-section") },
+          { label: "Open Studio", go: () => goPage("editor") },
+        ])}
+        {footerCol("Company", [
+          { label: "About", go: () => goPage("about") },
+          { label: "Contact", go: () => goPage("contact") },
+          { label: "Present to Class", go: openPresentation },
+          { label: "GitHub", href: "https://github.com/DhyeySeta/StudioSim" },
+        ])}
+        {footerCol("Resources", [
+          { label: "Help / FAQ", go: () => goPage("faq") },
+          { label: "Project — Chapter 1", go: () => setModal("project") },
+          { label: "Sign in", go: () => goLogin("editor") },
+          { label: "Create account", go: () => goLogin("editor", "register") },
+        ])}
       </div>
-      <p className="mt-6 border-t border-[var(--border-strong)] pt-4 font-mono text-[11px] text-[var(--dim)]">
-        © {new Date().getFullYear()} StudioSim · Dhyey V. Seta — Software Engineering project, Unitedworld Institute of Technology, Karnavati University.
-      </p>
+      <div className="mt-10 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-[var(--border)] pt-5 text-[12px] text-[var(--dim)]">
+        <p>© {new Date().getFullYear()} StudioSim · Dhyey V. Seta</p>
+        <p>Software Engineering project · Unitedworld Institute of Technology, Karnavati University</p>
+        <p className="ml-auto font-mono text-[11px]">Plan the scene before you roll.</p>
+      </div>
     </footer>
   );
   const copyHandle = async (label: string, value: string) => {
@@ -8976,351 +9042,241 @@ export function App() {
       </div>
     </>);
 
-  /* ---- Login start screen: animated cinematic landing ----
-     Signed-out visits open here. Location plates crossfade behind the
-     headline (forest golden hour → neon city → room window → beach),
-     the aperture draws in, role cards stagger up. Escape hatches stay
-     visible: Browse as guest, one-tap demo roles, share-code entry. */
-  const loginScenes: { label: string; delay: string; art: ReactNode }[] = [
-    { label: "Forest — golden hour", delay: "0s", art: (
-      <svg viewBox="0 0 800 500" preserveAspectRatio="xMidYMid slice" aria-hidden>
-        <defs><linearGradient id="lg-forest-sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#8fb08a" /><stop offset="0.55" stopColor="#e8cf96" /><stop offset="1" stopColor="#f6dfae" />
-        </linearGradient></defs>
-        <rect width="800" height="500" fill="url(#lg-forest-sky)" />
-        <circle cx="585" cy="150" r="52" fill="#f9e7bb" opacity="0.95" />
-        <circle cx="585" cy="150" r="86" fill="#f9e7bb" opacity="0.28" />
-        <path d="M0 330 L120 215 L210 300 L330 190 L440 305 L555 225 L670 315 L800 235 L800 500 L0 500 Z" fill="#4d6b3a" opacity="0.75" />
-        {([40, 130, 235, 345, 470, 600, 705] as const).map((x, i) => (
-          <g key={x} fill={i % 2 ? "#2e4423" : "#243a1c"}>
-            <path d={`M${x} 500 L${x + 34} ${300 + (i % 3) * 26} L${x + 68} 500 Z`} />
-            <path d={`M${x + 10} 420 L${x + 34} ${268 + (i % 3) * 26} L${x + 58} 420 Z`} />
-          </g>
-        ))}
-        <rect y="392" width="800" height="26" fill="#f3ead0" opacity="0.32" />
-        <rect y="440" width="800" height="60" fill="#1f3018" />
-      </svg>) },
-    { label: "Night neon city", delay: "6s", art: (
-      <svg viewBox="0 0 800 500" preserveAspectRatio="xMidYMid slice" aria-hidden>
-        <defs><linearGradient id="lg-neon-sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#0b1026" /><stop offset="1" stopColor="#232c4e" />
-        </linearGradient></defs>
-        <rect width="800" height="500" fill="url(#lg-neon-sky)" />
-        <circle cx="690" cy="74" r="24" fill="#e8ecf6" opacity="0.9" />
-        {([[0, 150, 120], [105, 95, 95], [215, 180, 130], [360, 80, 105], [480, 165, 125], [620, 110, 95], [725, 190, 90]] as const).map(([x, y, w], i) => (
-          <g key={x}>
-            <rect x={x} y={y} width={w} height={500 - y} fill={i % 2 ? "#141a30" : "#101527"} />
-            {([0, 1, 2, 3] as const).map((r) => ([0, 1] as const).map((c) => (
-              <rect key={`${r}-${c}`} x={x + 14 + c * (w / 2)} y={y + 22 + r * 52} width="16" height="22"
-                fill={(i + r + c) % 3 === 0 ? "#f5b95e" : "#3d4a75"} opacity={(i + r + c) % 3 === 0 ? 0.95 : 0.55} />
-            )))}
-          </g>
-        ))}
-        <rect x="238" y="238" width="86" height="20" rx="3" fill="none" stroke="#e04a8a" strokeWidth="4" />
-        <rect x="500" y="212" width="74" height="18" rx="3" fill="none" stroke="#39c2d7" strokeWidth="4" />
-        <rect x="128" y="300" width="58" height="16" rx="3" fill="none" stroke="#f5b95e" strokeWidth="4" />
-        <rect y="452" width="800" height="48" fill="#0a0e1e" />
-        <rect x="238" y="458" width="86" height="7" fill="#e04a8a" opacity="0.4" />
-        <rect x="500" y="458" width="74" height="7" fill="#39c2d7" opacity="0.4" />
-        <rect x="128" y="458" width="58" height="6" fill="#f5b95e" opacity="0.4" />
-      </svg>) },
-    { label: "Room — window key", delay: "12s", art: (
-      <svg viewBox="0 0 800 500" preserveAspectRatio="xMidYMid slice" aria-hidden>
-        <defs><linearGradient id="lg-room-wall" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#6d5136" /><stop offset="1" stopColor="#3d2c1e" />
-        </linearGradient>
-        <linearGradient id="lg-room-win" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#cfe4ee" /><stop offset="1" stopColor="#f6e3bc" />
-        </linearGradient></defs>
-        <rect width="800" height="500" fill="url(#lg-room-wall)" />
-        <rect x="455" y="58" width="255" height="320" fill="url(#lg-room-win)" />
-        <rect x="455" y="58" width="255" height="320" fill="none" stroke="#241a10" strokeWidth="14" />
-        <path d="M582 58 L582 378 M455 218 L710 218" stroke="#241a10" strokeWidth="10" />
-        <path d="M455 378 L710 378 L800 500 L330 500 Z" fill="#f5d9a0" opacity="0.3" />
-        <path d="M470 70 L690 70 L800 500 L520 500 Z" fill="#f9e7bb" opacity="0.16" />
-        <circle cx="645" cy="128" r="30" fill="#fff3d4" opacity="0.95" />
-        <path d="M120 0 L120 92" stroke="#1d1409" strokeWidth="5" />
-        <path d="M88 128 L152 128 L134 92 L106 92 Z" fill="#1d1409" />
-        <circle cx="120" cy="140" r="11" fill="#f5b95e" />
-        <circle cx="120" cy="140" r="30" fill="#f5b95e" opacity="0.22" />
-        <path d="M205 500 L218 408 L262 408 L275 500 Z" fill="#241a10" />
-        {([0, 1, 2, 3, 4] as const).map((i) => (
-          <path key={i} d={`M240 412 Q${196 + i * 22} ${330 - (i % 3) * 34} ${188 + i * 27} ${292 - (i % 2) * 30}`}
-            fill="none" stroke="#3d5a34" strokeWidth="9" strokeLinecap="round" />
-        ))}
-        <rect y="452" width="800" height="48" fill="#2a1e12" />
-      </svg>) },
-    { label: "Beach — wide establishing", delay: "18s", art: (
-      <svg viewBox="0 0 800 500" preserveAspectRatio="xMidYMid slice" aria-hidden>
-        <defs><linearGradient id="lg-beach-sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#7ec3e8" /><stop offset="1" stopColor="#eaf4ee" />
-        </linearGradient>
-        <linearGradient id="lg-beach-sea" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#3e7ea6" /><stop offset="1" stopColor="#7fb6c9" />
-        </linearGradient></defs>
-        <rect width="800" height="500" fill="url(#lg-beach-sky)" />
-        <circle cx="150" cy="96" r="42" fill="#fdf0c4" />
-        <circle cx="150" cy="96" r="70" fill="#fdf0c4" opacity="0.3" />
-        <rect y="248" width="800" height="118" fill="url(#lg-beach-sea)" />
-        {([268, 300, 332] as const).map((y, i) => (
-          <path key={y} d={`M0 ${y} Q 100 ${y - 9} 200 ${y} T 400 ${y} T 600 ${y} T 800 ${y}`}
-            fill="none" stroke="#eaf4ee" strokeWidth="4" opacity={0.75 - i * 0.18} />
-        ))}
-        <path d="M0 366 Q 260 340 520 362 T 800 356 L800 500 L0 500 Z" fill="#d9c08e" />
-        <path d="M0 366 Q 260 340 520 362 T 800 356 L800 386 Q 520 392 260 374 T 0 392 Z" fill="#f2e8cf" opacity="0.8" />
-        <path d="M612 452 L640 356" stroke="#6d4a28" strokeWidth="8" strokeLinecap="round" />
-        <path d="M545 362 Q640 300 735 362 Q688 338 640 356 Q592 338 545 362 Z" fill="#b3352b" />
-        <path d="M120 470 Q128 396 108 348" fill="none" stroke="#5c4026" strokeWidth="11" strokeLinecap="round" />
-        {([0, 1, 2, 3] as const).map((i) => (
-          <path key={i} d={`M108 348 Q${52 + i * 38} ${300 - (i % 2) * 22} ${30 + i * 52} ${330 + (i % 3) * 14}`}
-            fill="none" stroke="#3d5a34" strokeWidth="9" strokeLinecap="round" />
-        ))}
-      </svg>) },
-  ];
+  /* ---- Official sign-in page: clean split screen ----
+     Left: brand panel with product proof. Right: the sign-in card.
+     Subtle fade only — no filmstrip, Ken Burns or grain gimmicks.
+     Demo accounts stay one tap, as quiet text links under the form. */
   const loginPage = (
-    <div key="login" className="ss-login relative flex min-h-0 flex-1 flex-col overflow-hidden text-[#f3efe3]">
-      {/* Crossfading location plates + shade + gel sweep + grain */}
-      <div aria-hidden className="absolute inset-0">
-        {loginScenes.map((sc) => (
-          <div key={sc.label} className="ss-login-scene" style={{ animationDelay: sc.delay }}>{sc.art}</div>
-        ))}
-        <div className="ss-login-shade" />
-        <div className="ss-login-cone" />
-        <div className="ss-login-grain" />
-      </div>
-      <div aria-hidden className="ss-login-filmstrip relative z-10" />
-      <div className="ss-page-scroll relative z-10 min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="mx-auto w-full max-w-6xl px-4 pb-10 pt-6 sm:px-6 lg:pt-10">
-          {/* Slate line */}
-          <div className="ss-login-rise flex flex-wrap items-center gap-x-4 gap-y-2" style={{ animationDelay: "80ms" }}>
-            <span className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-[#f5b95e]">
-              <span aria-hidden className="ss-rec inline-block h-2.5 w-2.5 rounded-full bg-[#e04a3a]" />
-              Scene 01 · Take 1
+    <div key="login" className="ss-page-in ss-page-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--surface)]">
+      <div className="grid min-h-full lg:grid-cols-[1.05fr_1fr]">
+        {/* Brand panel */}
+        <aside className="relative overflow-hidden bg-[#171310] px-5 py-7 text-[#f3efe3] sm:px-10 lg:flex lg:flex-col lg:px-14 lg:py-12">
+          <button type="button" aria-label="StudioSim — back to homepage" onClick={() => setScreen("home")}
+            className="flex items-center gap-2.5 text-left">
+            <LogoMark size={38} />
+            <span className="leading-none">
+              <span className="font-display block text-[23px] font-semibold text-[#fff7e8]">StudioSim</span>
+              <span className="mt-1 block text-[10px] font-semibold uppercase tracking-[0.14em] text-[#cbbd9d]">
+                Cinematic scene simulator</span>
             </span>
-            <span aria-hidden className="h-px min-w-8 flex-1 bg-[#f3efe3]/25" />
-            <span className="relative h-4 min-w-44 text-right font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#e9dfc6]/85">
-              {loginScenes.map((sc) => (
-                <span key={sc.label} className="ss-login-caption absolute inset-0" style={{ animationDelay: sc.delay }}>{sc.label}</span>
-              ))}
-            </span>
-          </div>
-
-          <div className="mt-6 grid items-start gap-8 lg:mt-9 lg:grid-cols-[1.08fr_420px] lg:gap-14">
-            {/* Headline + roles (below the form on phones) */}
-            <div className="order-2 lg:order-1">
-              <div className="ss-login-rise flex items-center gap-4" style={{ animationDelay: "160ms" }}>
-                <span aria-hidden className="grid h-16 w-16 shrink-0 place-items-center rounded-[3px] border border-[#f5b95e]/60 bg-[#171310]/70 text-[#f5b95e] sm:h-[76px] sm:w-[76px]">
-                  <svg className="ss-login-aperture" width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="M14.5 3.6 9.8 12M20.6 8.2 12.6 12.4M19 17.4 12.2 13.4M9.5 20.4l4.7-8.4M3.4 15.8l8-4.2M5 6.6l6.8 4" />
-                  </svg>
-                </span>
-                <p className="ss-kicker !text-[11px] leading-relaxed text-[#f5b95e]">
-                  StudioSim<br />
-                  <span className="text-[#e9dfc6]/80">Virtual cinema studio</span>
-                </p>
+          </button>
+          <h1 className="font-display mt-7 max-w-md text-[34px] font-medium leading-[1.08] text-[#fff7e8] sm:text-[44px] lg:mt-14">
+            Plan the scene before you <em className="text-[#f5b95e]">roll.</em>
+          </h1>
+          <p className="mt-4 hidden max-w-md text-[15px] leading-relaxed text-[#d8cbae] sm:block">
+            Block actors, cameras and motivated light in any location, preview the exact
+            frame, and walk on set with a shot list and call sheet.
+          </p>
+          <ul className="mt-7 hidden space-y-3 text-[14px] font-medium text-[#e9dfc6] lg:block">
+            {[
+              `${ENVIRONMENTS.length} cinematic environments — forest to night neon city`,
+              `${BODIES.length} camera bodies and ${LENSES.length} lenses, mount- and crop-checked`,
+              "Lighting simulator with gels, flash stops and A/B setups",
+              "Shot list, storyboard, call sheet PDF and budget",
+              "Share a set for review — comment and approve by role",
+            ].map((t) => (
+              <li key={t} className="flex items-start gap-2.5">
+                <span className="mt-0.5 shrink-0 text-[#f5b95e]"><IconMemo name="check" size={16} strokeWidth={2.2} /></span>
+                {t}
+              </li>
+            ))}
+          </ul>
+          <figure className="mt-10 hidden max-w-lg lg:block">
+            <div className="overflow-hidden rounded-[6px] border border-[#453a26] bg-[#100d09] shadow-[0_18px_40px_rgba(0,0,0,0.35)]">
+              <div className="flex items-center gap-2 border-b border-[#453a26] px-3.5 py-2.5" aria-hidden>
+                <span className="h-2.5 w-2.5 rounded-full bg-[#e04a3a]" />
+                <span className="h-2.5 w-2.5 rounded-full bg-[#f5b95e]" />
+                <span className="h-2.5 w-2.5 rounded-full bg-[#7fae8e]" />
+                <span className="ml-2 font-mono text-[11px] text-[#a8977a]">StudioSim Studio — Night City · Neon Alley</span>
               </div>
-              <h1 className="font-display mt-5 text-[42px] font-medium leading-[1.03] text-[#fff7e8] sm:text-[62px]">
-                {["Plan", "the", "scene"].map((w, i) => (
-                  <span key={w} className="ss-login-word mr-[0.24em]" style={{ animationDelay: `${280 + i * 110}ms` }}>{w}</span>
-                ))}
-                <br />
-                {["before", "you"].map((w, i) => (
-                  <span key={w} className="ss-login-word mr-[0.24em]" style={{ animationDelay: `${610 + i * 110}ms` }}>{w}</span>
-                ))}
-                <span className="ss-login-word text-[#f5b95e]" style={{ animationDelay: "830ms" }}><em>roll.</em></span>
-              </h1>
-              <p className="ss-login-rise mt-5 max-w-lg text-[15.5px] leading-relaxed text-[#e9dfc6]" style={{ animationDelay: "950ms" }}>
-                Sign in to block actors, cameras and motivated light in any location —
-                forest, neon city, a quiet room, the beach — and preview the exact frame
-                before anyone rigs a thing.
+              <div className="aspect-[16/9] bg-[#f3ead6]">
+                <MiniPlanMemo doc={(TEMPLATE_PREVIEWS.find((t) => t.name === "Night City — Neon Alley") ?? TEMPLATE_PREVIEWS[0]!).doc} />
+              </div>
+            </div>
+            <figcaption className="mt-3 text-[12.5px] text-[#a8977a]">
+              A real StudioSim plan — cameras, cones and motivated neon practicals, ready to block.
+            </figcaption>
+          </figure>
+          <p className="mt-auto hidden pt-10 text-[12px] text-[#a8977a] lg:block">
+            StudioSim · Dhyey V. Seta (ku2407u1042) · Karnavati University
+          </p>
+        </aside>
+
+        {/* Sign-in panel */}
+        <section aria-label={authMode === "signin" ? "Sign in" : "Create account"}
+          className="flex flex-col px-5 py-8 sm:px-10 lg:px-14 lg:py-12">
+          <div className="ss-auth-fade mx-auto w-full max-w-md">
+            <button type="button" onClick={() => setScreen("home")}
+              className="text-[13px] font-bold text-[var(--dim)] underline decoration-[var(--border-strong)] underline-offset-4 hover:text-[var(--accent)]">
+              ← Back to homepage</button>
+            <h2 className="font-display mt-6 text-[32px] font-semibold leading-tight">
+              {authMode === "signin" ? "Welcome back" : "Create your account"}
+            </h2>
+            <p className="mt-2 text-[14px] leading-relaxed text-[var(--dim)]">
+              {authMode === "signin"
+                ? "Sign in to open the Studio, your saved sets and shared reviews."
+                : "Free for the class demo. Owners build and share sets; Reviewers view, comment and approve."}
+            </p>
+
+            {screen === "editor" && !session && (
+              <p role="status" className="mt-5 border border-[var(--accent-bright)] bg-[var(--accent-soft)] px-4 py-3 text-[13.5px] font-medium text-[#7c4a12]">
+                The Studio needs a sign-in before editing. Your set “{scene.name}” is loaded
+                and waiting — sign in, or continue as the demo Owner below.
               </p>
-
-              {screen === "editor" && !session && (
-                <p role="status" className="ss-login-rise mt-6 max-w-lg border border-[#f5b95e]/70 bg-[#171310]/80 px-5 py-4 text-[14px] font-medium text-[#f6dfae]" style={{ animationDelay: "1020ms" }}>
-                  The Studio needs a sign-in before editing. Your set “{scene.name}” is loaded and waiting —
-                  sign in, or continue as the demo Owner in one tap.
+            )}
+            {session && (
+              <div className="mt-5 flex flex-wrap items-center gap-3 border border-[var(--border)] bg-[var(--surface2)] px-4 py-3.5">
+                <p className="min-w-0 flex-1 text-[13.5px]">
+                  Signed in as <strong>{session.user.name}</strong>
+                  <span className="block truncate text-[12.5px] text-[var(--dim)]">
+                    {ROLE_LABEL[session.user.role]} · {session.user.email}</span>
                 </p>
-              )}
-              {session && (
-                <div className="ss-login-rise mt-6 flex max-w-lg flex-wrap items-center gap-3 border border-[#f3efe3]/30 bg-[#171310]/80 px-5 py-4" style={{ animationDelay: "1020ms" }}>
-                  <p className="text-[14px]">Signed in as <strong>{session.user.name}</strong>
-                    <span className="ml-2 rounded-[2px] bg-[#f5b95e] px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#171310]">{ROLE_LABEL[session.user.role]}</span>
-                    <span className="block text-[12.5px] text-[#cbbd9d]">{session.user.email} · session until {new Date(session.expires_at).toLocaleDateString([], { day: "numeric", month: "short" })}</span></p>
-                  <span className="ml-auto flex flex-wrap gap-2">
-                    <button type="button" className="rounded-[3px] border border-[#f5b95e] bg-[#96450a] px-5 py-2 text-[13px] font-bold text-[#fff8ec] hover:bg-[#7e3a08]" onClick={() => setScreen("editor")}>Open the Studio</button>
-                    <button type="button" className="rounded-[3px] px-3 py-2 text-[13px] font-bold text-[#e9dfc6] underline decoration-[#f5b95e] underline-offset-4 hover:text-[#fff7e8]" onClick={() => void signOut()}>Sign out</button>
-                  </span>
-                  <p className="w-full text-[12.5px] text-[#cbbd9d]">Switch roles for the demo with the one-tap accounts below — signing in as another demo replaces this session.</p>
-                </div>
-              )}
-
-              {/* One-tap demo roles */}
-              <section aria-label="Demo accounts" className="mt-9 max-w-xl">
-                <h2 className="ss-login-rise font-display border-t-2 border-[#f5b95e]/80 pt-4 text-[26px] font-semibold text-[#fff7e8]" style={{ animationDelay: "1060ms" }}>
-                  One-tap demo accounts
-                </h2>
-                <p className="ss-login-rise mt-2 text-[13.5px] leading-relaxed text-[#e9dfc6]" style={{ animationDelay: "1120ms" }}>
-                  For the class demo: tap a role and you are in — the form fills itself. Every demo account
-                  uses the password <code className="font-mono font-bold text-[#f5b95e]">{DEMO_PASSWORD}</code>.
-                </p>
-                <div className="mt-5 space-y-3">
-                  {DEMO_ACCOUNTS.map((a, i) => (
-                    <button key={a.role} type="button" disabled={authBusy}
-                      aria-label={`Sign in as ${ROLE_LABEL[a.role]} demo — ${a.email}`}
-                      className="ss-login-role ss-login-card-in block w-full border border-[#f3efe3]/35 bg-[#171310]/78 px-5 py-4 text-left backdrop-blur-[2px] hover:border-[#f5b95e] hover:bg-[#221a10]/90 disabled:opacity-50"
-                      style={{ animationDelay: `${1180 + i * 130}ms` }}
-                      onClick={() => demoSignIn(a, "editor")}>
-                      <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                        <span aria-hidden className="font-mono text-[11px] font-bold text-[#f5b95e]">{String(i + 1).padStart(2, "0")}</span>
-                        <span className="font-display text-[20px] font-semibold text-[#fff7e8]">{ROLE_LABEL[a.role]} demo</span>
-                        <span className="font-mono text-[12px] text-[#cbbd9d]">{a.email} · {DEMO_PASSWORD}</span>
-                        <span aria-hidden className="ss-login-arrow ml-auto text-[13px] font-bold text-[#f5b95e]">Open Studio →</span>
-                      </span>
-                      <span className="mt-1 block text-[13px] leading-snug text-[#d8cbae]">{a.blurb}</span>
-                    </button>
-                  ))}
-                </div>
-                <button type="button" disabled={authBusy}
-                  className="ss-login-rise mt-4 text-[13.5px] font-bold text-[#f5b95e] underline decoration-[#f5b95e]/70 decoration-2 underline-offset-[6px] hover:text-[#fff7e8] disabled:opacity-50"
-                  style={{ animationDelay: "1580ms" }}
-                  onClick={() => demoSignIn(DEMO_ACCOUNTS[0]!, "editor")}>
-                  Continue as demo Owner — no typing, straight into the Studio
-                </button>
-              </section>
-
-              <div className="ss-login-rise mt-9 max-w-xl border-t border-[#f3efe3]/25 pt-5 text-[13px] leading-relaxed text-[#d8cbae]" style={{ animationDelay: "1660ms" }}>
-                <p><strong className="text-[#fff7e8]">What each role can do.</strong>{" "}
-                  Owner — create, edit, delete, share and revoke sets; shot list, call sheet, budget and export.
-                  Reviewer — open a shared set read-only (editor locked, banner shown), comment, approve or request changes; cannot edit, delete or share.
-                  Administrator — everything an Owner can do, plus user management (roles, deactivate, delete) and the gear catalog.</p>
-                <p className="mt-3"><strong className="text-[#fff7e8]">Honest scope.</strong>{" "}
-                  This is local-prototype auth: accounts live in this Space's database, passwords are stored only as
-                  salted PBKDF2 hashes, sessions are random tokens checked in the server actions, and the demo
-                  credentials above are public by design, so demo sessions are isolated to sets created by demo accounts — legacy and registered users' sets stay out of demo reach, and the demo Administrator cannot manage real users or the shared catalog. Production authentication (bcrypt/Argon2, email
-                  verification, rate limiting) is future work — do not reuse a real password here.</p>
-                <p className="mt-5 font-mono text-[11px] text-[#a8977a]">
-                  StudioSim · Dhyey V. Seta (ku2407u1042) · Software Engineering project, Karnavati University
-                </p>
+                <button type="button" className={btnActive} onClick={() => setScreen("editor")}>Open Studio</button>
+                <button type="button" className="text-[13px] font-bold text-[var(--dim)] underline underline-offset-4 hover:text-[var(--text)]"
+                  onClick={() => void signOut()}>Sign out</button>
+                <p className="w-full text-[12.5px] text-[var(--dim)]">
+                  Signing in below switches to another account — handy for demoing each role.</p>
               </div>
+            )}
+
+            <div className="mt-6 flex rounded-[4px] border border-[var(--border)] bg-[var(--surface2)] p-1" role="tablist" aria-label="Sign in or create account">
+              {([["signin", "Sign in"], ["register", "Create account"]] as const).map(([m, label]) => (
+                <button key={m} type="button" role="tab" aria-selected={authMode === m}
+                  className={`flex-1 rounded-[3px] px-3 py-2 text-[13.5px] font-bold transition-colors duration-200 ${
+                    authMode === m ? "bg-[var(--ink)] text-[#f3efe3]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                  onClick={() => { setAuthMode(m); setAuthError(""); }}>{label}</button>
+              ))}
             </div>
 
-            {/* Sign-in card — first on phones */}
-            <div className="order-1 lg:order-2 lg:sticky lg:top-2">
-              <section aria-label={authMode === "signin" ? "Sign in" : "Create account"}
-                className="ss-login-card-in border border-[var(--ink)] bg-[var(--surface)] p-6 text-[var(--text)] shadow-[9px_9px_0_rgba(0,0,0,0.5)]"
-                style={{ animationDelay: "420ms" }}>
-                <p className="ss-kicker text-[var(--accent)]">{authMode === "signin" ? "Sign in to the Studio" : "Join StudioSim"}</p>
-                <div className="relative mt-4 flex rounded-[3px] border border-[var(--border)] bg-[var(--surface2)] p-1" role="tablist" aria-label="Sign in or create account">
-                  <span aria-hidden className="absolute bottom-1 top-1 w-[calc(50%-4px)] rounded-[2px] bg-[var(--ink)] transition-transform duration-300 ease-[cubic-bezier(0.2,0.9,0.25,1)]"
-                    style={{ transform: authMode === "register" ? "translateX(calc(100% + 4px))" : "translateX(0)" }} />
-                  {([["signin", "Sign in"], ["register", "Create account"]] as const).map(([m, label]) => (
-                    <button key={m} type="button" role="tab" aria-selected={authMode === m}
-                      className={`relative z-10 flex-1 rounded-[2px] px-3 py-2 text-[13.5px] font-bold transition-colors duration-300 ${authMode === m ? "text-[#f3efe3]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
-                      onClick={() => { setAuthMode(m); setAuthError(""); }}>{label}</button>
-                  ))}
-                </div>
-                <form className="mt-5" onSubmit={(e) => { e.preventDefault(); void submitAuth(); }}>
-                  <div key={authMode} className="ss-login-formswap space-y-4">
-                    {authMode === "register" && (
-                      <label className="block text-[13px] font-bold">Name
-                        <input {...FIELDS.authRegister.name} aria-label="Your name" autoComplete="name" placeholder="Your name"
-                          className="mt-1.5 w-full font-normal" value={authForm.name}
-                          onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} />
-                      </label>
-                    )}
-                    <label className="block text-[13px] font-bold">Email
-                      <input {...FIELDS.authLogin.email} aria-label="Email" type="email" autoComplete="email"
-                        placeholder="you@example.com" className="mt-1.5 w-full font-normal" value={authForm.email}
-                        onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
-                    </label>
-                    <label className="block text-[13px] font-bold">Password
-                      <span className="mt-1.5 flex gap-2">
-                        <input {...FIELDS.authLogin.password} aria-label="Password"
-                          type={showPassword ? "text" : "password"}
-                          autoComplete={authMode === "register" ? "new-password" : "current-password"}
-                          placeholder={authMode === "register" ? "At least 8 characters" : "Your password"}
-                          className="min-w-0 flex-1 font-normal" value={authForm.password}
-                          onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
-                        <button type="button" className={btn} aria-pressed={showPassword}
-                          aria-label={showPassword ? "Hide password" : "Show password"}
-                          onClick={() => setShowPassword(!showPassword)}>{showPassword ? "Hide" : "Show"}</button>
-                      </span>
-                    </label>
-                    {authMode === "register" && (
-                      <fieldset>
-                        <legend className="text-[13px] font-bold">Role</legend>
-                        <div className="mt-1.5 grid grid-cols-2 gap-2">
-                          {([["owner", "Owner", "Build & share sets"], ["reviewer", "Reviewer", "View, comment, approve"]] as const).map(([r, label, hint]) => (
-                            <label key={r} className={`cursor-pointer border px-3.5 py-3 transition-colors duration-200 ${authForm.role === r ? "border-[var(--ink)] bg-[var(--accent-soft)]" : "border-[var(--border)] hover:border-[var(--border-strong)]"}`}>
-                              <span className="flex items-center gap-2 text-[14px] font-bold">
-                                <input type="radio" name="register-role" value={r} checked={authForm.role === r}
-                                  aria-label={`Register as ${label}`}
-                                  onChange={() => setAuthForm({ ...authForm, role: r })} />{label}</span>
-                              <span className="mt-0.5 block text-[12px] text-[var(--dim)]">{hint}</span>
-                            </label>
-                          ))}
-                        </div>
-                        <p className="mt-2 text-[12px] text-[var(--dim)]">Administrator accounts are created by an existing administrator (Admin demo → Admin panel), never self-registered.</p>
-                      </fieldset>
-                    )}
-                  </div>
-                  {authError && (
-                    <p key={authError} role="alert" className="ss-login-shake mt-4 border border-red-300 bg-red-50 px-4 py-3 text-[13px] font-semibold text-red-800">{authError}</p>
-                  )}
-                  <button type="submit" disabled={authBusy} className={`${btnActive} mt-5 flex w-full items-center justify-center gap-2.5 py-3 text-[15px]`}>
-                    {authBusy && (
-                      <svg aria-hidden className="ss-login-spin" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                        <circle cx="12" cy="12" r="9" /><path d="M14.5 3.6 9.8 12M20.6 8.2 12.6 12.4M19 17.4 12.2 13.4M9.5 20.4l4.7-8.4M3.4 15.8l8-4.2M5 6.6l6.8 4" />
-                      </svg>
-                    )}
-                    {authBusy ? "Rolling…" : authMode === "signin" ? "Sign in — roll camera" : "Create account & sign in"}
-                  </button>
-                  <p className="mt-4 text-center text-[12.5px] text-[var(--dim)]">
-                    {authMode === "signin" ? "New to StudioSim? " : "Already have an account? "}
-                    <button type="button" className="font-bold text-[var(--accent)] underline underline-offset-4"
-                      onClick={() => { setAuthMode(authMode === "signin" ? "register" : "signin"); setAuthError(""); }}>
-                      {authMode === "signin" ? "Create an account" : "Sign in"}</button>
-                  </p>
-                </form>
-              </section>
-
-              {/* Escape hatches: guest browse + share code */}
-              <div className="ss-login-card-in mt-4 border border-[#f3efe3]/35 bg-[#171310]/78 p-5 backdrop-blur-[2px]" style={{ animationDelay: "560ms" }}>
-                <button type="button" aria-label="Browse as guest — home, templates and presentation"
-                  className="w-full rounded-[3px] border border-[#f5b95e] px-5 py-3 text-[14.5px] font-bold text-[#f5b95e] transition-colors duration-200 hover:bg-[#f5b95e] hover:text-[#171310]"
-                  onClick={() => { setNavOpen(false); setScreen("home"); }}>
-                  Browse as guest →
-                </button>
-                <p className="mt-2.5 text-center text-[12.5px] leading-snug text-[#d8cbae]">
-                  Home, templates, features and the class presentation — no account needed.
-                  The Studio itself asks for a sign-in.
-                </p>
-                <div className="mt-4 border-t border-[#f3efe3]/20 pt-4">
-                  <label className="block text-[12.5px] font-bold text-[#e9dfc6]">Have a share code?
-                    <span className="mt-2 flex gap-2">
-                      <input {...FIELDS.resolveShareLink.token} aria-label="Open with a share code"
-                        placeholder="Paste code — opens as Reviewer"
-                        className="min-w-0 flex-1 font-mono !border-[#f3efe3]/35 !bg-[#100d09] font-normal !text-[#fff7e8] placeholder:!text-[#a8977a]"
-                        value={shareCodeInput}
-                        onChange={(e) => setShareCodeInput(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter" && shareCodeInput.trim().length >= 8) resolveShareMut.mutate(); }} />
-                      <button type="button" aria-label="Open shared set with code"
-                        className="shrink-0 rounded-[3px] border border-[#f3efe3]/50 px-4 py-2 text-[13px] font-bold text-[#fff7e8] transition-colors duration-200 hover:border-[#f5b95e] hover:text-[#f5b95e] disabled:opacity-40"
-                        disabled={shareCodeInput.trim().length < 8 || resolveShareMut.isPending}
-                        onClick={() => resolveShareMut.mutate()}>
-                        {resolveShareMut.isPending ? "Opening…" : "Open"}
-                      </button>
-                    </span>
+            <form className="mt-6" onSubmit={(e) => { e.preventDefault(); void submitAuth(); }}>
+              <div key={authMode} className="ss-auth-fade space-y-4">
+                {authMode === "register" && (
+                  <label className="block text-[13px] font-bold">Name
+                    <input {...FIELDS.authRegister.name} aria-label="Your name" autoComplete="name" placeholder="Your name"
+                      className="mt-1.5 w-full font-normal" value={authForm.name}
+                      onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} />
                   </label>
-                </div>
+                )}
+                <label className="block text-[13px] font-bold">Email
+                  <input {...FIELDS.authLogin.email} aria-label="Email" type="email" autoComplete="email"
+                    placeholder="you@example.com" className="mt-1.5 w-full font-normal" value={authForm.email}
+                    onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
+                </label>
+                <label className="block text-[13px] font-bold">Password
+                  <span className="mt-1.5 flex gap-2">
+                    <input {...FIELDS.authLogin.password} aria-label="Password"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete={authMode === "register" ? "new-password" : "current-password"}
+                      placeholder={authMode === "register" ? "At least 8 characters" : "Your password"}
+                      className="min-w-0 flex-1 font-normal" value={authForm.password}
+                      onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
+                    <button type="button" className={btn} aria-pressed={showPassword}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      onClick={() => setShowPassword(!showPassword)}>{showPassword ? "Hide" : "Show"}</button>
+                  </span>
+                </label>
+                {authMode === "register" && (
+                  <fieldset>
+                    <legend className="text-[13px] font-bold">Role</legend>
+                    <div className="mt-1.5 grid grid-cols-2 gap-2">
+                      {([["owner", "Owner", "Build & share sets"], ["reviewer", "Reviewer", "View, comment, approve"]] as const).map(([r, label, hint]) => (
+                        <label key={r} className={`cursor-pointer rounded-[4px] border px-3.5 py-3 transition-colors duration-200 ${authForm.role === r ? "border-[var(--ink)] bg-[var(--accent-soft)]" : "border-[var(--border)] hover:border-[var(--border-strong)]"}`}>
+                          <span className="flex items-center gap-2 text-[14px] font-bold">
+                            <input type="radio" name="register-role" value={r} checked={authForm.role === r}
+                              aria-label={`Register as ${label}`}
+                              onChange={() => setAuthForm({ ...authForm, role: r })} />{label}</span>
+                          <span className="mt-0.5 block text-[12px] text-[var(--dim)]">{hint}</span>
+                        </label>
+                      ))}
+                    </div>
+                    <p className="mt-2 text-[12px] text-[var(--dim)]">Administrator accounts are created by an existing administrator, never self-registered.</p>
+                  </fieldset>
+                )}
               </div>
+              {authError && (
+                <p key={authError} role="alert" className="ss-pop mt-4 border border-red-300 bg-red-50 px-4 py-3 text-[13px] font-semibold text-red-800">{authError}</p>
+              )}
+              <button type="submit" disabled={authBusy} className={`${btnActive} mt-6 flex w-full items-center justify-center gap-2.5 py-3 text-[15px]`}>
+                {authBusy && (
+                  <svg aria-hidden className="ss-spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+                    <path d="M12 3a9 9 0 1 0 9 9" />
+                  </svg>
+                )}
+                {authBusy ? (authMode === "signin" ? "Signing in…" : "Creating account…")
+                  : authMode === "signin" ? "Sign in" : "Create account"}
+              </button>
+              <p className="mt-4 text-center text-[13px] text-[var(--dim)]">
+                {authMode === "signin" ? "New to StudioSim? " : "Already have an account? "}
+                <button type="button" className="font-bold text-[var(--accent)] underline underline-offset-4"
+                  onClick={() => { setAuthMode(authMode === "signin" ? "register" : "signin"); setAuthError(""); }}>
+                  {authMode === "signin" ? "Create an account" : "Sign in"}</button>
+              </p>
+            </form>
+
+            <div className="mt-8 flex items-center gap-3" aria-hidden>
+              <span className="h-px flex-1 bg-[var(--border)]" />
+              <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--faint)]">Demo accounts</span>
+              <span className="h-px flex-1 bg-[var(--border)]" />
             </div>
+            <p className="mt-3 text-center text-[12.5px] text-[var(--dim)]">
+              One tap, no typing — every demo account uses the password{" "}
+              <code className="font-mono font-bold text-[var(--text)]">{DEMO_PASSWORD}</code>.
+            </p>
+            <div className="mt-3 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+              {DEMO_ACCOUNTS.map((a) => (
+                <button key={a.role} type="button" disabled={authBusy}
+                  aria-label={`Sign in as ${ROLE_LABEL[a.role]} demo — ${a.email}`}
+                  className="flex w-full items-center gap-3 py-3 text-left disabled:opacity-50"
+                  onClick={() => demoSignIn(a, "editor")}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[14px] font-bold text-[var(--text)]">{ROLE_LABEL[a.role]} demo</span>
+                    <span className="block text-[12px] leading-snug text-[var(--dim)]">{a.email} · {a.blurb}</span>
+                  </span>
+                  <span aria-hidden className="shrink-0 text-[13px] font-bold text-[var(--accent)]">Sign in →</span>
+                </button>
+              ))}
+            </div>
+
+            <button type="button" aria-label="Browse as guest — homepage, templates and presentation"
+              className="mt-6 w-full rounded-[3px] border border-[var(--border-strong)] px-5 py-3 text-[14px] font-bold hover:border-[var(--ink)] hover:bg-[var(--surface2)]"
+              onClick={() => { setNavOpen(false); setScreen("home"); }}>
+              Browse as guest
+            </button>
+            <p className="mt-2.5 text-center text-[12.5px] text-[var(--dim)]">
+              Homepage, templates, features and the class presentation — no account needed.
+            </p>
+
+            <div className="mt-7 border-t border-[var(--border)] pt-5">
+              <label className="block text-[13px] font-bold">Have a share code?
+                <span className="mt-2 flex gap-2">
+                  <input {...FIELDS.resolveShareLink.token} aria-label="Open with a share code"
+                    placeholder="Paste code — opens as Reviewer"
+                    className="min-w-0 flex-1 font-mono font-normal"
+                    value={shareCodeInput}
+                    onChange={(e) => setShareCodeInput(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter" && shareCodeInput.trim().length >= 8) resolveShareMut.mutate(); }} />
+                  <button type="button" aria-label="Open shared set with code"
+                    className="shrink-0 rounded-[3px] border border-[var(--ink)] px-4 py-2 text-[13px] font-bold hover:bg-[var(--surface2)] disabled:opacity-40"
+                    disabled={shareCodeInput.trim().length < 8 || resolveShareMut.isPending}
+                    onClick={() => resolveShareMut.mutate()}>
+                    {resolveShareMut.isPending ? "Opening…" : "Open"}
+                  </button>
+                </span>
+              </label>
+            </div>
+
+            <p className="mt-8 text-[12px] leading-relaxed text-[var(--dim)]">
+              <strong className="text-[var(--text)]">Honest scope:</strong> local-prototype auth —
+              accounts live in this Space's database, passwords are stored only as salted PBKDF2
+              hashes, sessions are random tokens checked in the server actions, and demo credentials
+              are public by design, so demo sessions are isolated to demo-created sets. Production
+              authentication (bcrypt/Argon2, email verification, rate limiting) is future work —
+              do not reuse a real password here.
+            </p>
           </div>
-        </div>
+        </section>
       </div>
-      <div aria-hidden className="ss-login-filmstrip relative z-10" />
-      {notice && <div role="status" className="ss-pop pointer-events-none fixed bottom-8 left-1/2 z-50 max-w-[92vw] -translate-x-1/2 rounded-[3px] border border-[#f5b95e]/50 bg-[#171310] px-5 py-2.5 text-center text-[12.5px] font-semibold text-[#fff7e8] shadow-[6px_6px_0_rgba(29,25,18,0.25)]">{notice}</div>}
+      {notice && <div role="status" className="ss-pop pointer-events-none fixed bottom-8 left-1/2 z-50 max-w-[92vw] -translate-x-1/2 rounded-[3px] bg-[#171310] px-5 py-2.5 text-center text-[12.5px] font-semibold text-[#fff7e8] shadow-[0_10px_28px_rgba(29,25,18,0.28)]">{notice}</div>}
     </div>
   );
 
@@ -9873,104 +9829,145 @@ export function App() {
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
 
       {screen !== "editor" || !session ? (<>
-        {siteNav}
+        {screen !== "login" && !(screen === "editor" && !session) && siteNav}
         {screen === "editor" && !session ? loginPage : screen !== "home" ? infoPage : (
         <div key="home" className="ss-page-in ss-home-bg ss-page-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          <div className="mx-auto w-full max-w-6xl px-4 pb-12 pt-5 sm:px-6 lg:py-8">
+          <div className="mx-auto w-full max-w-7xl px-4 pb-12 pt-5 sm:px-6 lg:py-10">
 
-            <div className="mt-4 grid gap-10 lg:mt-8 lg:grid-cols-[1.02fr_1fr] lg:gap-14">
-              <div className="ss-fade-up lg:pt-4">
-                <p className="ss-kicker flex items-center gap-3 text-[var(--accent)]">
-                  <span>01 — Cinema, planned before the shoot</span>
-                  <span aria-hidden className="h-px flex-1 bg-[var(--border-strong)]" />
+            {/* Official homepage hero */}
+            <section aria-label="StudioSim introduction" className="grid items-center gap-10 pt-4 lg:grid-cols-[1fr_1.08fr] lg:gap-14 lg:pt-8">
+              <div className="ss-fade-up">
+                <p className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-1.5 text-[12px] font-bold text-[var(--accent)]">
+                  <span aria-hidden className="h-2 w-2 rounded-full bg-emerald-600" />
+                  Cinematic scene &amp; lighting simulator
                 </p>
-                <h1 className="font-display mt-5 text-[44px] font-medium leading-[1.02] sm:text-[64px]">
+                <h1 className="font-display mt-6 text-[46px] font-medium leading-[1.02] sm:text-[68px]">
                   Plan the scene<br />before you <em className="text-[var(--accent)]">roll.</em>
                 </h1>
-                <p className="mt-5 max-w-md text-[15.5px] leading-relaxed text-[var(--dim)]">
-                  Forest, street, rooftop, rainy alley or any room — block actors, cameras
-                  and motivated light wherever the scene lives, preview the exact frame in
-                  2.39:1, then walk on set with a shot list and call sheet. Mistakes made
-                  here are free; on set they are not.
+                <p className="mt-5 max-w-lg text-[16.5px] leading-relaxed text-[var(--dim)]">
+                  StudioSim lets filmmakers block actors, cameras and motivated light in any
+                  location — forest, street, rooftop, rainy alley, cafe or studio stage —
+                  preview the exact frame, and walk on set with a shot list and call sheet.
                 </p>
-                <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-3">
-                  <button type="button" className={`${btnActive} px-7 py-3 text-[15px]`}
+                <div className="mt-8 flex flex-wrap items-center gap-3">
+                  {session ? (
+                    <button type="button" className={`${btnActive} px-7 py-3.5 text-[15px]`} onClick={() => goPage("editor")}>
+                      Open Studio</button>
+                  ) : (
+                    <button type="button" aria-label="Start planning free — create your StudioSim account"
+                      className={`${btnActive} px-7 py-3.5 text-[15px]`} onClick={() => goLogin("editor", "register")}>
+                      Start planning — it&apos;s free</button>
+                  )}
+                  <button type="button" aria-label="Watch the demo — Present to Class presentation"
+                    className="flex items-center gap-2 rounded-[3px] border border-[var(--ink)] bg-[var(--surface)] px-6 py-3.5 text-[14.5px] font-bold hover:bg-[var(--surface2)]"
+                    onClick={openPresentation}>
+                    <IconMemo name="present" size={17} /> Watch demo</button>
+                </div>
+                <p className="mt-4 text-[13px] text-[var(--dim)]">
+                  {session
+                    ? <>Signed in as <strong className="text-[var(--text)]">{session.user.name}</strong> ({ROLE_LABEL[session.user.role]}) — your sets are below.</>
+                    : "Free demo accounts for Owner, Reviewer and Administrator · No install · Runs in your browser"}
+                </p>
+                <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2" role="group" aria-label="Quick starts">
+                  <button type="button" className="text-[13.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-[5px] hover:text-[var(--text)]"
                     onClick={() => loadDoc({ scene: { ...DEFAULT_SCENE, name: "Untitled set" }, items: [], shots: [], keys: {} }, null)}>
-                    + New Set</button>
-                  <button type="button" className="rounded-[3px] border border-[var(--ink)] bg-transparent px-6 py-3 text-[14px] font-bold hover:bg-[var(--surface)]"
-                    onClick={() => setScreen("editor")}>
+                    + New set</button>
+                  <button type="button" className="text-[13.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-[5px] hover:text-[var(--text)]"
+                    onClick={() => goPage("editor")}>
                     Continue “{scene.name}”</button>
                   <button type="button" aria-label="Load the one-click class demo set"
-                    className="flex items-center gap-2 rounded-[3px] border border-[var(--accent)] bg-[var(--accent-soft)] px-5 py-3 text-[14px] font-bold text-[var(--accent)] hover:bg-[#fbe3ba]"
+                    className="text-[13.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-[5px] hover:text-[var(--text)]"
                     onClick={loadDemoSet}>
-                    <IconMemo name="spark" size={16} /> Demo Set</button>
-                  <button type="button" aria-label="Present to class — presentation mode"
-                    className="flex items-center gap-2 text-[14px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] decoration-2 underline-offset-[6px] hover:text-[var(--text)]"
-                    onClick={openPresentation}>
-                    <IconMemo name="present" size={17} /> Present to Class</button>
-                </div>
-                {/* Contents index, not chips */}
-                <dl className="mt-10 max-w-md">
-                  {[[`${ENVIRONMENTS.length}`, "cinematic locations — forest to neon city"],
-                    [`${CINE_LOOKS.length}`, "cinematic looks — neo-noir to golden hour"],
-                    [`${BODIES.length}`, "camera bodies, real sensors and mounts"],
-                    [`${LENSES.length}`, "attachable lenses, crop-checked"],
-                    ["2.39:1", "aspect guides, shot sizes ECU to EWS"],
-                    ["PDF", "shot list and call sheet for the crew"]].map(([n, d]) => (
-                    <div key={d} className="flex items-baseline gap-4 border-t border-[var(--border)] py-2 last:border-b">
-                      <dt className="w-16 shrink-0 font-mono text-[13px] font-semibold text-[var(--accent)]">{n}</dt>
-                      <dd className="text-[13.5px] text-[var(--dim)]">{d}</dd>
-                    </div>
-                  ))}
-                </dl>
-                <div className="mt-6 flex max-w-md flex-wrap items-center gap-x-5 gap-y-2" role="group" aria-label="Studio tools">
-                  {([["Compare gear", () => setModal("compare")],
-                    ["Lighting recipes", () => setModal("recipes")],
-                    ["Project report PDF", () => setModal("report")],
-                    ["Search everything ⌘K", () => { setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }]] as [string, () => void][]).map(([label, run]) => (
-                    <button key={label} type="button" onClick={run}
-                      className="text-[13px] font-bold text-[var(--dim)] underline decoration-[var(--border-strong)] underline-offset-[5px] hover:text-[var(--accent)] hover:decoration-[var(--accent-bright)]">
-                      {label}</button>
-                  ))}
+                    Load demo set</button>
+                  <button type="button" className="text-[13.5px] font-bold text-[var(--dim)] underline decoration-[var(--border-strong)] underline-offset-[5px] hover:text-[var(--accent)]"
+                    onClick={() => { setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}>
+                    Search everything ⌘K</button>
                 </div>
               </div>
 
-              {/* Current set as a taped contact-sheet plate */}
-              <div className="ss-fade-up relative self-start lg:mt-10" style={{ animationDelay: "90ms" }}>
-                <span aria-hidden className="ss-tape -top-2 left-8 z-10 -rotate-6" />
-                <span aria-hidden className="ss-tape -top-2 right-8 z-10 rotate-3" />
-                <button type="button" aria-label={`Open current set ${scene.name} in the editor`}
-                  className="group block w-full -rotate-[0.5deg] border border-[var(--border-strong)] bg-[var(--surface)] p-2.5 pb-0 text-left shadow-[8px_8px_0_rgba(29,25,18,0.13)] transition-transform duration-200 hover:rotate-0"
-                  onClick={() => setScreen("editor")}>
-                  <span className="ss-filmstrip block" aria-hidden />
-                  <span className="block aspect-[16/10] overflow-hidden border-x border-[var(--border)]">
+              {/* Product preview — the real editor plan, in a browser frame */}
+              <div className="ss-fade-up" style={{ animationDelay: "90ms" }}>
+                <button type="button" aria-label={`Open current set ${scene.name} in the Studio editor`}
+                  className="group block w-full overflow-hidden rounded-[8px] border border-[var(--border-strong)] bg-[var(--surface)] text-left shadow-[0_24px_50px_rgba(29,25,18,0.16)] transition-shadow duration-200 hover:shadow-[0_28px_60px_rgba(29,25,18,0.22)]"
+                  onClick={() => goPage("editor")}>
+                  <span className="flex items-center gap-2 border-b border-[var(--border)] bg-[var(--surface2)] px-4 py-3" aria-hidden>
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#e04a3a]" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#f5b95e]" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#7fae8e]" />
+                    <span className="ml-2 min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--dim)]">
+                      <span className="hidden sm:inline">StudioSim Studio — </span>{scene.name}</span>
+                    <span className="hidden shrink-0 items-center gap-1 text-[11px] font-bold text-[var(--dim)] sm:flex">
+                      <span className="rounded-[3px] bg-[var(--ink)] px-2 py-1 text-[#f3efe3]">Plan</span>
+                      <span className="px-2 py-1">3D</span>
+                      <span className="px-2 py-1">Frame</span>
+                    </span>
+                  </span>
+                  <span className="block aspect-[16/10] overflow-hidden bg-[#f3ead6]">
                     <MiniPlanMemo doc={doc} />
                   </span>
-                  <span className="ss-filmstrip block" aria-hidden />
-                  <span className="flex items-baseline gap-3 px-2 py-3.5">
-                    <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--faint)]">Plate 01</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="font-display block truncate text-[19px] font-semibold leading-tight">{scene.name}</span>
-                      <span className="mt-0.5 block font-mono text-[11.5px] text-[var(--dim)]">
-                        current set · {items.length} objects · room {ftToM(scene.roomL).toFixed(1)} × {ftToM(scene.roomW).toFixed(1)} m</span>
-                    </span>
+                  <span className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border)] px-4 py-3.5">
+                    <span className="font-display min-w-0 flex-1 truncate text-[18px] font-semibold">{scene.name}</span>
+                    <span className="font-mono text-[11.5px] text-[var(--dim)]">
+                      {items.length} objects · {cameras.length} cameras · room {ftToM(scene.roomL).toFixed(1)} × {ftToM(scene.roomW).toFixed(1)} m</span>
                     <span className="shrink-0 text-[13px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-4 group-hover:text-[var(--text)]">
-                      Open editor →</span>
+                      Open Studio →</span>
                   </span>
                 </button>
-                <p aria-hidden className="font-hand absolute -bottom-7 right-2 rotate-[-2deg] text-[21px] text-[var(--accent)]">
-                  this one is loaded — click to keep blocking it
+                <p className="mt-3 text-center text-[12.5px] text-[var(--dim)]">
+                  Live preview of your current set — drag, light and frame it in the Studio.
                 </p>
               </div>
+            </section>
+
+            {/* Trust stats */}
+            <div aria-label="StudioSim at a glance" className="mt-14 grid grid-cols-2 border-y-2 border-[var(--ink)] lg:grid-cols-4">
+              {([[`${ENVIRONMENTS.length}`, "cinematic environments", "forest, neon city, cafe & more"],
+                 [`${BODIES.length}`, "camera bodies", "real sensors, mounts & prices"],
+                 [`${LENSES.length}`, "attachable lenses", "mount- and crop-checked"],
+                 [`${CINE_LOOKS.length}`, "cinematic looks", "neo-noir to golden hour"]] as const).map(([n, label, sub], i) => (
+                <div key={label} className={`px-5 py-6 ${i > 0 ? "border-l border-[var(--border)]" : ""} ${i >= 2 ? "border-t border-[var(--border)] lg:border-t-0" : ""} ${i === 2 ? "border-l-0 lg:border-l" : ""}`}>
+                  <p className="font-display text-[40px] font-semibold leading-none text-[var(--accent)]">{n}</p>
+                  <p className="mt-2 text-[13.5px] font-bold">{label}</p>
+                  <p className="mt-0.5 text-[12.5px] text-[var(--dim)]">{sub}</p>
+                </div>
+              ))}
             </div>
 
-            <section aria-label="Cinematic locations" className="mt-16">
-              <div className="flex flex-wrap items-baseline gap-4 border-t-2 border-[var(--ink)] pt-4">
-                <span className="ss-kicker text-[var(--accent)]">02</span>
-                <h2 className="font-display text-[27px] font-semibold">Shoot anywhere</h2>
-                <span className="hidden font-mono text-[11.5px] text-[var(--dim)] sm:block">
-                  ten locations · motivated light · Future Scope extension</span>
+            {/* Features */}
+            <section id="features-section" aria-label="Features" className="mt-20 scroll-mt-24">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <p className="ss-kicker text-[var(--accent)]">Product</p>
+                  <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">
+                    Everything you need before the shoot</h2>
+                  <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-[var(--dim)]">
+                    One workspace for blocking, lighting, camera choice and production paperwork —
+                    so expensive mistakes happen on screen, where they are free.
+                  </p>
+                </div>
+                <button type="button" className="text-[14px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] decoration-2 underline-offset-[6px] hover:text-[var(--text)]"
+                  onClick={() => goPage("features")}>View all features →</button>
               </div>
+              <div className="mt-9 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {([["plan", "Set builder", "Drag cast, cameras, lights, mics and props on a scaled floor plan. Camera and light cones update live, in any of the 10 environments."],
+                   ["sun", "Lighting simulator", "Real light models with lux estimates, colour gels, flash stops, modifiers, solo/mute and A/B setups — plus cinematic looks in one click."],
+                   ["camera", "Camera simulator", `${BODIES.length} bodies and ${LENSES.length} lenses with focal length, aperture, ISO and shutter driving a true field-of-view frame preview.`],
+                   ["clipboard", "Shot list & call sheet", "Plan coverage shot by shot, then export the shot list, storyboard, call sheet PDF and equipment budget for the crew."],
+                   ["mic", "Podcast mode", "Mic pickup patterns, gain and RT60 echo scoring for solo and two-guest podcast sets, with acoustic treatment guidance."],
+                   ["share", "Share & review", "Send a revocable share code. Reviewers open the set read-only, comment and approve — Owners keep full control."]] as const).map(([icon, title, desc]) => (
+                  <article key={title} className="card-lift rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-6 hover:border-[var(--border-strong)]">
+                    <span className="grid h-11 w-11 place-items-center rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent)]">
+                      <IconMemo name={icon} size={22} strokeWidth={1.6} /></span>
+                    <h3 className="font-display mt-4 text-[20px] font-semibold">{title}</h3>
+                    <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--dim)]">{desc}</p>
+                  </article>
+                ))}
+              </div>
+            </section>
+
+            <section id="environments-section" aria-label="Environments" className="mt-20 scroll-mt-24">
+              <p className="ss-kicker text-[var(--accent)]">Environments</p>
+              <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">Shoot anywhere</h2>
               <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-[var(--dim)]">
                 StudioSim is not a photoshoot-studio toy. Pick a place and the plan, the Frame
                 and the 3D preview re-dress themselves — sun through forest canopy, neon
@@ -10003,6 +10000,74 @@ export function App() {
                     {look.name}</span>
                 ))}
                 <span className="text-[12px] text-[var(--dim)]">— apply them in the Looks panel, on any location.</span>
+              </div>
+            </section>
+
+            {/* How it works */}
+            <section aria-label="How StudioSim works" className="mt-20">
+              <p className="ss-kicker text-[var(--accent)]">How it works</p>
+              <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">
+                From idea to call sheet in three steps</h2>
+              <ol className="mt-9 grid gap-4 lg:grid-cols-3">
+                {([["1", "Plan", "Pick an environment or template, set the room, and block actors, cameras and props on the floor plan.", "Browse templates", goTemplates],
+                   ["2", "Light", "Rig motivated light with real fixtures, gels and looks. Check balance, frame and echo before anyone lifts a stand.", "Explore environments", () => goSection("environments-section")],
+                   ["3", "Shoot", "Export the shot list, storyboard, call sheet and budget — then share the set for client approval.", "Open the Studio", () => goPage("editor")]] as const).map(([n, title, desc, cta, go]) => (
+                  <li key={title} className="rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-6">
+                    <span aria-hidden className="font-display text-[40px] font-semibold leading-none text-[var(--accent)]">{n}</span>
+                    <h3 className="font-display mt-3 text-[22px] font-semibold">{title}</h3>
+                    <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--dim)]">{desc}</p>
+                    <button type="button" onClick={go}
+                      className="mt-4 text-[13.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-[5px] hover:text-[var(--text)]">
+                      {cta} →</button>
+                  </li>
+                ))}
+              </ol>
+            </section>
+
+            {/* Roles */}
+            <section id="roles-section" aria-label="Roles and access" className="mt-20 scroll-mt-24">
+              <p className="ss-kicker text-[var(--accent)]">Roles</p>
+              <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">
+                The right access for everyone on set</h2>
+              <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-[var(--dim)]">
+                Free for the class demo, with one-tap demo accounts for every role.
+                Demo sessions are isolated to demo-created sets, so real work stays private.
+              </p>
+              <div className="mt-9 grid gap-4 lg:grid-cols-3">
+                {DEMO_ACCOUNTS.map((a) => {
+                  const perks: Record<Role, string[]> = {
+                    owner: ["Create, edit and delete sets", "Share with revocable codes", "Shot list, call sheet, budget & export"],
+                    reviewer: ["Open shared sets read-only", "Comment on the plan", "Approve or request changes"],
+                    admin: ["Everything an Owner can do", "Manage users and roles", "Manage the gear catalog"],
+                  };
+                  const isCurrent = session?.user.role === a.role;
+                  return (
+                    <article key={a.role} className={`flex flex-col rounded-[6px] border bg-[var(--surface)] p-6 ${a.role === "owner" ? "border-2 border-[var(--ink)] shadow-[0_16px_36px_rgba(29,25,18,0.12)]" : "border-[var(--border)]"}`}>
+                      <div className="flex items-center justify-between gap-3">
+                        <h3 className="font-display text-[22px] font-semibold">{ROLE_LABEL[a.role]}</h3>
+                        {a.role === "owner" && (
+                          <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-bold text-[var(--accent)]">Most used</span>)}
+                      </div>
+                      <p className="mt-1.5 text-[13px] text-[var(--dim)]">{a.blurb}</p>
+                      <p className="mt-5"><span className="font-display text-[30px] font-semibold">Free</span>
+                        <span className="ml-2 text-[12.5px] text-[var(--dim)]">class demo account</span></p>
+                      <ul className="mt-4 flex-1 space-y-2.5 text-[13.5px] font-medium">
+                        {perks[a.role].map((t) => (
+                          <li key={t} className="flex items-start gap-2.5">
+                            <span className="mt-0.5 shrink-0 text-[var(--accent)]"><IconMemo name="check" size={15} strokeWidth={2.2} /></span>{t}
+                          </li>
+                        ))}
+                      </ul>
+                      <button type="button" disabled={authBusy}
+                        aria-label={isCurrent ? `Open Studio as ${ROLE_LABEL[a.role]}` : `Try the ${ROLE_LABEL[a.role]} demo — ${a.email}`}
+                        className={`${a.role === "owner" ? btnActive : "rounded-[3px] border border-[var(--ink)] px-5 py-2 text-[13px] font-bold hover:bg-[var(--surface2)]"} mt-6 w-full py-3 disabled:opacity-50`}
+                        onClick={() => (isCurrent ? goPage("editor") : demoSignIn(a, "editor"))}>
+                        {isCurrent ? "Open Studio" : `Try ${ROLE_LABEL[a.role]} demo`}
+                      </button>
+                      <p className="mt-3 text-center font-mono text-[11px] text-[var(--dim)]">{a.email}</p>
+                    </article>
+                  );
+                })}
               </div>
             </section>
 
@@ -10073,7 +10138,7 @@ export function App() {
                     Browse templates freely as a guest. Sign in (one-tap demo Owner included) to
                     build and save sets — demo accounts are isolated to demo-created sets, so
                     pre-login and registered users' sets stay private to their owners.</p>
-                  <button type="button" className={`${btnActive} mt-4`} onClick={() => goLogin("editor")}>Login — demo accounts inside</button>
+                  <button type="button" className={`${btnActive} mt-4`} onClick={() => goLogin("editor")}>Sign in — demo accounts inside</button>
                 </div>
               ) : role === "reviewer" ? (
                 <div className="relative mt-5 border border-dashed border-[var(--border-strong)] px-6 py-7">
@@ -10185,12 +10250,12 @@ export function App() {
               </div>
             </section>
 
-            <section id="templates-section" aria-label="Templates" className="mt-16 scroll-mt-4">
-              <div className="flex items-baseline gap-4 border-t-2 border-[var(--ink)] pt-4">
-                <span className="ss-kicker text-[var(--accent)]">04</span>
-                <h2 className="font-display text-[27px] font-semibold">Start from a template</h2>
-                <span className="hidden font-mono text-[11.5px] text-[var(--dim)] sm:block">ready-blocked sets — make them yours</span>
-              </div>
+            <section id="templates-section" aria-label="Templates" className="mt-20 scroll-mt-24">
+              <p className="ss-kicker text-[var(--accent)]">Templates</p>
+              <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">Start from a template</h2>
+              <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-[var(--dim)]">
+                Ready-blocked sets for dialogue, podcast, portrait, product and every cinematic
+                environment — open one and make it yours.</p>
               <div className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
                 {TEMPLATE_PREVIEWS.map((t, i) => (
                   <button key={t.name} type="button" aria-label={`Start from template ${t.name}`}
@@ -10288,6 +10353,68 @@ export function App() {
                 </div>
               </div>
             </section>
+            {/* FAQ */}
+            <section aria-label="Frequently asked questions" className="mt-20">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <p className="ss-kicker text-[var(--accent)]">FAQ</p>
+                  <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">
+                    Questions, answered</h2>
+                </div>
+                <button type="button" className="text-[14px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] decoration-2 underline-offset-[6px] hover:text-[var(--text)]"
+                  onClick={() => goPage("faq")}>Visit Help / FAQ →</button>
+              </div>
+              <div className="mt-8 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+                {([["Do I need an account to look around?",
+                    "No. Browse the homepage, environments, templates, features and the class presentation as a guest. Sign in when you want to build, save or share a set — the demo Owner is one tap on the sign-in page."],
+                   ["What can each role do?",
+                    "Owner creates, edits, deletes and shares sets. Reviewer opens a shared set read-only, comments and approves. Administrator does everything an Owner can, plus user management and the gear catalog."],
+                   ["Are the demo accounts safe to use in class?",
+                    "Yes — they are public by design and isolated to sets created by demo accounts. They cannot reach pre-login or registered users' sets, and the demo Administrator cannot manage real users or the shared catalog."],
+                   ["Is this production authentication?",
+                    "No, honestly: it is a local prototype. Passwords use salted PBKDF2 and role checks run in the server actions, but production auth (bcrypt/Argon2, email verification, rate limiting) is future work. Do not reuse a real password."],
+                   ["What do I take to the real shoot?",
+                    "A shot list, storyboard frames, a call sheet PDF, an equipment list with buy-vs-rent budget, and a share code your client can approve before the day."]] as const).map(([q, a]) => (
+                  <details key={q} className="group">
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4 text-[15px] font-bold marker:hidden [&::-webkit-details-marker]:hidden">
+                      {q}
+                      <span aria-hidden className="shrink-0 text-[18px] font-normal text-[var(--accent)] transition-transform duration-200 group-open:rotate-45">+</span>
+                    </summary>
+                    <p className="max-w-3xl pb-5 text-[14px] leading-relaxed text-[var(--dim)]">{a}</p>
+                  </details>
+                ))}
+              </div>
+            </section>
+
+            {/* Final CTA */}
+            <section aria-label="Get started with StudioSim" className="mt-20 rounded-[8px] bg-[#171310] px-6 py-12 text-center text-[#f3efe3] sm:px-12">
+              <p className="flex items-center justify-center gap-2.5">
+                <LogoMark size={34} />
+                <span className="font-display text-[22px] font-semibold text-[#fff7e8]">StudioSim</span>
+              </p>
+              <h2 className="font-display mx-auto mt-6 max-w-2xl text-[36px] font-medium leading-[1.08] text-[#fff7e8] sm:text-[46px]">
+                Your next scene, planned before you roll.
+              </h2>
+              <p className="mx-auto mt-4 max-w-xl text-[15px] leading-relaxed text-[#d8cbae]">
+                Start free with a demo account, block your first scene in minutes, and
+                bring a plan — not guesswork — to set.
+              </p>
+              <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+                {session ? (
+                  <button type="button" className="rounded-[3px] border border-[#f5b95e] bg-[#96450a] px-7 py-3.5 text-[15px] font-bold text-[#fff8ec] hover:bg-[#7e3a08]"
+                    onClick={() => goPage("editor")}>Open Studio</button>
+                ) : (
+                  <button type="button" aria-label="Start planning free — create your StudioSim account"
+                    className="rounded-[3px] border border-[#f5b95e] bg-[#96450a] px-7 py-3.5 text-[15px] font-bold text-[#fff8ec] hover:bg-[#7e3a08]"
+                    onClick={() => goLogin("editor", "register")}>Start planning — it&apos;s free</button>
+                )}
+                <button type="button" aria-label="Watch the demo — Present to Class presentation"
+                  className="flex items-center gap-2 rounded-[3px] border border-[#f3efe3]/50 px-6 py-3.5 text-[14.5px] font-bold text-[#fff7e8] hover:border-[#f5b95e] hover:text-[#f5b95e]"
+                  onClick={openPresentation}>
+                  <IconMemo name="present" size={17} /> Watch demo</button>
+              </div>
+            </section>
+
             {siteFooter}
           </div>
           {notice && <div role="status" className="ss-pop pointer-events-none fixed bottom-8 left-1/2 z-50 max-w-[92vw] -translate-x-1/2 rounded-[3px] border border-[#f5b95e]/50 bg-[#171310] px-5 py-2.5 text-center text-[12.5px] font-semibold text-[#fff7e8] shadow-[6px_6px_0_rgba(29,25,18,0.25)]">{notice}</div>}
@@ -10388,7 +10515,7 @@ export function App() {
                       <button type="button" className={btn} onClick={() => { setMoreOpen(false); void signOut(); }}>Sign out</button>
                     </span>
                   </>) : (
-                    <button type="button" className={btn} onClick={() => { setMoreOpen(false); goLogin("editor"); }}>Login</button>
+                    <button type="button" className={btn} onClick={() => { setMoreOpen(false); goLogin("editor"); }}>Sign in</button>
                   )}
                 </div>
                 <div className="hidden items-center justify-between px-3 py-1.5 text-[13px] font-medium text-[var(--dim)] lg:flex">
@@ -14008,16 +14135,8 @@ export function App() {
         );
       })()}
       {authTransition && (
-        <div aria-hidden className="ss-login-success pointer-events-none fixed inset-0 z-[90] flex flex-col">
-          <div className="ss-login-bar-top flex h-[16dvh] items-end bg-[#100d09] px-5 pb-3 sm:px-8">
-            <span className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-[#f5b95e]">StudioSim · rolling</span>
-          </div>
-          <div className="flex flex-1 items-center justify-center bg-[#171310]/55 px-6">
-            <p className="font-display text-center text-[26px] font-medium text-[#fff7e8] sm:text-[34px]">
-              {authTransition} <em className="text-[#f5b95e]">— action.</em>
-            </p>
-          </div>
-          <div className="ss-login-bar-bottom h-[16dvh] bg-[#100d09]" />
+        <div role="status" className="ss-auth-fade pointer-events-none fixed left-1/2 top-20 z-[90] -translate-x-1/2 rounded-[4px] bg-[#171310] px-5 py-3 text-center text-[13.5px] font-semibold text-[#fff7e8] shadow-[0_12px_32px_rgba(29,25,18,0.30)]">
+          {authTransition}
         </div>
       )}
     </div>
