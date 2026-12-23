@@ -355,3 +355,155 @@ a:focus-visible, [tabindex]:focus-visible, summary:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .ss-auth-fade { animation: none; }
 }
+
+/* ================================================================
+   Cinematic colour layer (2026-12-23) — the anti-dull pass.
+   Deep ink + plum night sections alternate with warm paper; vivid
+   amber/gold is primary, teal and magenta are the supporting
+   accents borrowed from the environments themselves. The editor
+   stays a warm-paper pro tool, just saturated and alive.
+   ================================================================ */
+:root {
+  --bg: #f6ead3;
+  --surface: #fffaf0;
+  --surface2: #f3e3c2;
+  --surface3: #ead3a8;
+  --text: #221610;
+  --dim: #6d5138;
+  --faint: #a07c52;
+  --border: #e3cba0;
+  --border-strong: #c49a5e;
+  --accent: #b34a08;
+  --accent-bright: #e86a10;
+  --accent-soft: #fbe3ba;
+  --on-accent: #fff8ec;
+  --amber: #b34a08;
+  --cam: #0e7c86;
+  --coral: #c2185b;
+  --ink: #1c1220;
+  --ink-2: #2c1a33;
+  --radius: 10px;
+  --shadow-sm: 0 2px 10px rgb(120 64 10 / 0.10);
+  --shadow-md: 0 10px 28px rgb(120 64 10 / 0.16);
+  --shadow-lg: 0 24px 54px rgb(60 24 60 / 0.28);
+  --gold: #ffb340;
+  --teal: #14b8a6;
+  --magenta: #ec4899;
+}
+::selection { background: #ffd98a; color: #3a1c05; }
+* { scrollbar-color: #c98d4b transparent; }
+::-webkit-scrollbar-thumb { background: #c98d4b; }
+::-webkit-scrollbar-thumb:hover { background: #a86f30; }
+
+/* Warm paper with soft amber / teal / magenta light leaks */
+.ss-home-bg {
+  background:
+    radial-gradient(720px 420px at 88% -60px, rgb(255 179 64 / 0.30), transparent 65%),
+    radial-gradient(640px 460px at -120px 34%, rgb(20 184 166 / 0.16), transparent 65%),
+    radial-gradient(700px 500px at 108% 72%, rgb(236 72 153 / 0.13), transparent 65%),
+    linear-gradient(rgb(120 72 20 / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(120 72 20 / 0.05) 1px, transparent 1px),
+    var(--bg);
+  background-size: auto, auto, auto, 28px 28px, 28px 28px, auto;
+}
+
+/* Hero / CTA / Next-Level night bands */
+.ss-night-band {
+  background:
+    radial-gradient(900px 480px at 82% -10%, rgb(255 140 40 / 0.38), transparent 60%),
+    radial-gradient(760px 520px at 6% 108%, rgb(20 184 166 / 0.30), transparent 62%),
+    radial-gradient(680px 460px at 58% 118%, rgb(236 72 153 / 0.26), transparent 62%),
+    linear-gradient(155deg, #170f24 0%, #2a1430 42%, #451b2e 72%, #5c2418 100%);
+}
+.ss-grad-text {
+  background: linear-gradient(92deg, #ffd98a 0%, #ff9a3c 38%, #ff5e8a 72%, #2dd4bf 108%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.ss-glass {
+  background: rgb(255 248 236 / 0.10);
+  border: 1px solid rgb(255 217 138 / 0.35);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.ss-glass:hover { background: rgb(255 248 236 / 0.18); }
+
+/* Dark glass site nav */
+.ss-nav-dark {
+  background: linear-gradient(90deg, rgb(23 15 36 / 0.94), rgb(42 20 48 / 0.92) 55%, rgb(69 27 46 / 0.92));
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgb(255 179 64 / 0.28);
+  box-shadow: 0 10px 30px rgb(30 10 40 / 0.28);
+}
+
+/* Environment marquee */
+@keyframes ss-marquee { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.ss-marquee-track { animation: ss-marquee 36s linear infinite; will-change: transform; }
+.ss-marquee:hover .ss-marquee-track { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .ss-marquee-track { animation: none; } }
+
+/* Cards: real lift, coloured shadow, gradient edge on hover */
+.card-lift {
+  transition: transform 180ms cubic-bezier(0.2, 0.9, 0.25, 1), box-shadow 180ms ease,
+    border-color 180ms ease, background-color 180ms ease;
+}
+.card-lift:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 18px 38px rgb(120 64 10 / 0.20), 0 4px 12px rgb(194 24 91 / 0.10);
+}
+@media (prefers-reduced-motion: reduce) { .card-lift:hover { transform: none; } }
+
+/* Filmstrip gets the sunset treatment */
+.ss-filmstrip {
+  height: 18px;
+  background-color: #1c1220;
+  background-image:
+    radial-gradient(circle at 9px 9px, #ffd98a 3.2px, transparent 3.8px),
+    linear-gradient(90deg, #2a1430, #5c2418 55%, #173a3a);
+  background-size: 26px 18px, 100% 100%;
+  background-repeat: repeat-x, no-repeat;
+}
+
+/* Inputs & sliders: warmer, rounder, amber focus glow */
+select, input[type="text"], input[type="number"], input[type="date"],
+input[type="password"], input[type="email"], textarea {
+  border-radius: 9px; background: #fffdf6;
+}
+select:focus, input:focus, textarea:focus {
+  border-color: var(--accent-bright);
+  box-shadow: 0 0 0 3px rgb(232 106 16 / 0.22), 0 6px 16px rgb(232 106 16 / 0.14);
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 5px; border-radius: 99px;
+  background: linear-gradient(90deg, #f5b95e, #e86a10 60%, #c2185b);
+}
+input[type="range"]::-webkit-slider-thumb {
+  width: 17px; height: 17px; margin-top: -6px; border-radius: 50%;
+  background: #fff7e8; border: 3px solid #c75109;
+  box-shadow: 0 2px 8px rgb(199 81 9 / 0.45);
+}
+input[type="range"]::-moz-range-track {
+  height: 5px; border-radius: 99px;
+  background: linear-gradient(90deg, #f5b95e, #e86a10 60%, #c2185b);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 13px; height: 13px; border-radius: 50%;
+  background: #fff7e8; border: 3px solid #c75109;
+}
+@media (max-width: 1023px) {
+  input[type="range"]::-webkit-slider-thumb { width: 26px; height: 26px; margin-top: -10.5px; }
+  input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; }
+}
+
+/* Sign-in form side: dawn paper */
+.ss-auth-bg {
+  background:
+    radial-gradient(560px 380px at 100% -40px, rgb(255 179 64 / 0.35), transparent 65%),
+    radial-gradient(520px 420px at -80px 104%, rgb(20 184 166 / 0.18), transparent 65%),
+    linear-gradient(170deg, #fffaf0, #f9ecd2 60%, #f6e2c4);
+}
+
+/* Editor header: warm gradient + sunset rule */
+.ss-editor-head {
+  background: linear-gradient(90deg, #fffaf0, #fbeed3 45%, #f9e3c8);
+  border-bottom: 2px solid transparent;
+  border-image: linear-gradient(90deg, #e86a10, #c2185b 55%, #0e7c86) 1;
+}

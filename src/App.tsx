@@ -253,7 +253,7 @@ function Icon({ name, size = 20, strokeWidth = 1.7 }: { name: string; size?: num
 /** Aperture-blade mark, stamped in ink like a plate number. */
 function LogoMark({ size = 36 }: { size?: number }) {
   return (
-    <span aria-hidden className="grid shrink-0 place-items-center rounded-[2px] bg-[var(--ink)] text-[#f3efe3]"
+    <span aria-hidden className="grid shrink-0 place-items-center rounded-[9px] bg-gradient-to-br from-[#e86a10] via-[#c2185b] to-[#0e7c86] text-[#fff7e8] shadow-[0_6px_16px_rgba(194,24,91,0.35)]"
       style={{ width: size, height: size }}>
       <svg width={size * 0.66} height={size * 0.66} viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="1.8" strokeLinecap="round">
@@ -261,6 +261,213 @@ function LogoMark({ size = 36 }: { size?: number }) {
         <path d="M14.5 3.6 9.8 12M20.6 8.2 12.6 12.4M19 17.4 12.2 13.4M9.5 20.4l4.7-8.4M3.4 15.8l8-4.2M5 6.6l6.8 4" />
       </svg>
     </span>
+  );
+}
+
+/* Painted environment scenes — one rich gradient poster per location,
+   used on the homepage cards, hero and sign-in brand panel. Pure SVG
+   silhouettes + light, so every location reads at a glance. */
+const ENV_ART: Record<string, { sky: [string, string, string]; sun: string; sunXY: [number, number, number]; far: string; near: string; ground: [string, string] }> = {
+  studio: { sky: ["#241430", "#3d1d4e", "#5c2418"], sun: "#ffd98a", sunXY: [200, 86, 30], far: "#2c1a33", near: "#170f24", ground: ["#4a2c1a", "#241430"] },
+  forest: { sky: ["#0b3d3a", "#17705e", "#a8d08a"], sun: "#fff3b0", sunXY: [292, 58, 26], far: "#14532d", near: "#052e22", ground: ["#1d5c3a", "#0a2e1e"] },
+  street: { sky: ["#1d6fb8", "#5db4e8", "#cdeffd"], sun: "#fff7cc", sunXY: [330, 46, 24], far: "#3a6ea8", near: "#22344d", ground: ["#4b5563", "#23272f"] },
+  room: { sky: ["#7ec3e8", "#cdeffd", "#fff3d6"], sun: "#fff3b0", sunXY: [128, 66, 22], far: "#b98a5e", near: "#5c3a22", ground: ["#8a5a34", "#5c3a22"] },
+  rooftop: { sky: ["#2a1450", "#b83a6e", "#ff9a3c"], sun: "#ffd98a", sunXY: [200, 128, 40], far: "#4a2358", near: "#1c1226", ground: ["#3a2a3a", "#1c1226"] },
+  beach: { sky: ["#0e7cba", "#38c8d8", "#d8f7ee"], sun: "#fff7cc", sunXY: [76, 52, 26], far: "#0e8a9e", near: "#0a5e74", ground: ["#f2d492", "#d9a968"] },
+  desert: { sky: ["#c2512e", "#f08a3c", "#ffd98a"], sun: "#fff3b0", sunXY: [200, 74, 34], far: "#d97c3a", near: "#a34e22", ground: ["#e8a558", "#b57f42"] },
+  neon: { sky: ["#070b26", "#1c1450", "#3d1d6e"], sun: "#f0abfc", sunXY: [338, 44, 17], far: "#1c2450", near: "#0a0e24", ground: ["#232a4a", "#0a0e24"] },
+  rain: { sky: ["#101c33", "#24405e", "#3d6184"], sun: "#f5b95e", sunXY: [86, 74, 15], far: "#1c2c44", near: "#0c1424", ground: ["#2a3648", "#101826"] },
+  cafe: { sky: ["#f6cf92", "#fbe3ba", "#fff3d6"], sun: "#ffb340", sunXY: [200, 60, 20], far: "#9a6a44", near: "#4a2c18", ground: ["#7d4a28", "#4a2c18"] },
+};
+function EnvArt({ id, className }: { id: string; className?: string }) {
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
+  const a = ENV_ART[id] ?? ENV_ART.rooftop!;
+  const [sx, sy, sr] = a.sunXY;
+  const pines = [18, 58, 104, 300, 344, 380].map((x, i) => (
+    <path key={x} d={`M${x} 240 L${x + 16} ${118 + (i % 3) * 18} L${x + 32} 240 Z`} fill={a.near} opacity={0.92} />
+  ));
+  const skyline = (fill: string, base: number, hs: number[], op = 1) => (
+    <g fill={fill} opacity={op}>
+      {hs.map((h, i) => <rect key={i} x={i * 46 - 6} y={base - h} width={40} height={h} rx={2} />)}
+    </g>
+  );
+  const windows = (color: string, pts: [number, number][]) => (
+    <g fill={color}>{pts.map(([x, y], i) => <rect key={i} x={x} y={y} width={7} height={9} rx={1} opacity={0.9} />)}</g>
+  );
+  return (
+    <svg viewBox="0 0 400 240" preserveAspectRatio="xMidYMid slice" aria-hidden
+      className={className ?? "block h-full w-full"}>
+      <defs>
+        <linearGradient id={`sky${uid}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={a.sky[0]} /><stop offset="55%" stopColor={a.sky[1]} />
+          <stop offset="100%" stopColor={a.sky[2]} />
+        </linearGradient>
+        <linearGradient id={`gnd${uid}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={a.ground[0]} /><stop offset="100%" stopColor={a.ground[1]} />
+        </linearGradient>
+        <radialGradient id={`glow${uid}`}>
+          <stop offset="0%" stopColor={a.sun} stopOpacity={0.85} />
+          <stop offset="55%" stopColor={a.sun} stopOpacity={0.28} />
+          <stop offset="100%" stopColor={a.sun} stopOpacity={0} />
+        </radialGradient>
+      </defs>
+      <rect width="400" height="240" fill={`url(#sky${uid})`} />
+      <circle cx={sx} cy={sy} r={sr * 3.1} fill={`url(#glow${uid})`} />
+      <circle cx={sx} cy={sy} r={sr} fill={a.sun} />
+      {id === "forest" && (<>
+        <polygon points="292,58 150,240 235,240" fill="#fff3b0" opacity={0.20} />
+        <polygon points="292,58 40,240 110,240" fill="#fff3b0" opacity={0.13} />
+        <polygon points="292,58 300,240 380,240" fill="#fff3b0" opacity={0.16} />
+        <path d="M0 196 Q120 168 240 190 T400 184 V240 H0 Z" fill={a.far} opacity={0.75} />
+        <rect y="206" width="400" height="34" fill={`url(#gnd${uid})`} />
+        {pines}
+        <ellipse cx="200" cy="208" rx="230" ry="14" fill="#eaffea" opacity={0.20} />
+      </>)}
+      {id === "rooftop" && (<>
+        {skyline(a.far, 196, [70, 110, 58, 128, 84, 118, 64, 100, 76], 0.8)}
+        {windows("#ffd98a", [[24, 120], [118, 96], [164, 140], [258, 104], [304, 148], [352, 116]])}
+        {skyline(a.near, 214, [44, 66, 38, 78, 52, 70, 42, 60, 48])}
+        <rect y="210" width="400" height="30" fill={`url(#gnd${uid})`} />
+        <path d="M6 196 Q200 226 394 192" stroke="#ffd98a" strokeWidth="1.6" fill="none" opacity={0.85} />
+        {[40, 100, 160, 220, 280, 340].map((x, i) => (
+          <circle key={x} cx={x} cy={203 + Math.sin(i * 1.1) * 5} r={3.4} fill={i % 2 ? "#ff9a3c" : "#2dd4bf"} />))}
+      </>)}
+      {id === "neon" && (<>
+        {skyline(a.far, 200, [96, 140, 78, 152, 104, 138, 86, 124, 98], 0.9)}
+        <rect x="30" y="86" width="52" height="15" rx="3" fill="#ec4899" />
+        <rect x="128" y="64" width="44" height="13" rx="3" fill="#22d3ee" />
+        <rect x="238" y="96" width="58" height="15" rx="3" fill="#f59e0b" />
+        <rect x="322" y="74" width="40" height="12" rx="3" fill="#a78bfa" />
+        {windows("#a5f3fc", [[44, 120], [140, 110], [196, 84], [262, 132], [336, 112]])}
+        {windows("#fbcfe8", [[88, 140], [216, 128], [300, 150]])}
+        <rect y="198" width="400" height="42" fill={`url(#gnd${uid})`} />
+        {[56, 150, 267, 342].map((x, i) => (
+          <rect key={x} x={x - 4} y="202" width="9" height="34" rx="4"
+            fill={["#ec4899", "#22d3ee", "#f59e0b", "#a78bfa"][i]} opacity={0.4} />))}
+      </>)}
+      {id === "rain" && (<>
+        {skyline(a.far, 202, [110, 84, 138, 96, 126, 80, 118, 92, 108], 0.9)}
+        {windows("#ffd98a", [[36, 118], [128, 96], [224, 130], [318, 104]])}
+        <polygon points="86,82 44,206 132,206" fill="#f5b95e" opacity={0.22} />
+        <rect x="83" y="78" width="5" height="128" fill={a.near} />
+        <circle cx="86" cy="74" r="10" fill="#ffd98a" />
+        <rect y="202" width="400" height="38" fill={`url(#gnd${uid})`} />
+        <ellipse cx="86" cy="222" rx="52" ry="7" fill="#f5b95e" opacity={0.35} />
+        <ellipse cx="292" cy="228" rx="70" ry="6" fill="#7dd3fc" opacity={0.22} />
+        <g stroke="#bfe3ff" strokeWidth="1.6" opacity={0.55} strokeLinecap="round">
+          {Array.from({ length: 26 }, (_, i) => {
+            const x = (i * 61) % 400, y = (i * 37) % 190;
+            return <line key={i} x1={x} y1={y} x2={x - 5} y2={y + 15} />;
+          })}
+        </g>
+      </>)}
+      {id === "beach" && (<>
+        <rect y="118" width="400" height="62" fill="#0e9eb8" />
+        <rect y="118" width="400" height="10" fill="#38d8e8" opacity={0.8} />
+        {[136, 154, 170].map((y, r) => (
+          <path key={y} d={`M0 ${y} Q50 ${y - 7} 100 ${y} T200 ${y} T300 ${y} T400 ${y}`}
+            stroke="#e0fbff" strokeWidth="3" fill="none" opacity={0.75 - r * 0.18} />))}
+        <path d="M0 178 Q140 164 400 186 V240 H0 Z" fill={`url(#gnd${uid})`} />
+        <polygon points="286,196 338,196 312,164" fill="#ec4899" />
+        <polygon points="286,196 312,164 312,196" fill="#f472b6" />
+        <rect x="310" y="192" width="4" height="34" fill="#7c4a12" transform="rotate(8 312 210)" />
+        <path d="M52 210 q14 -10 28 0 M96 222 q12 -8 24 0" stroke="#b57f42" strokeWidth="2.4" fill="none" strokeLinecap="round" />
+      </>)}
+      {id === "desert" && (<>
+        <path d="M0 168 Q110 118 230 156 T400 140 V240 H0 Z" fill={a.far} opacity={0.85} />
+        <path d="M0 204 Q140 158 270 196 T400 188 V240 H0 Z" fill={`url(#gnd${uid})`} />
+        <path d="M0 204 Q140 158 270 196" stroke="#ffd98a" strokeWidth="3" fill="none" opacity={0.8} />
+        <g stroke="#14532d" strokeWidth="9" strokeLinecap="round" fill="none">
+          <path d="M336 226 V168" /><path d="M336 192 h-20 v-18" /><path d="M336 182 h20 v-22" />
+        </g>
+        <path d="M60 92 q10 -8 20 0 M96 76 q8 -6 16 0" stroke="#7c2d12" strokeWidth="2.6" fill="none" strokeLinecap="round" />
+      </>)}
+      {id === "street" && (<>
+        {skyline(a.far, 158, [86, 118, 70, 104, 92, 122, 76, 98, 84], 0.85)}
+        {windows("#fff7cc", [[28, 92], [120, 76], [212, 100], [304, 82], [356, 108]])}
+        <polygon points="0,240 150,158 250,158 400,240" fill={`url(#gnd${uid})`} />
+        <polygon points="196,240 198,166 204,166 212,240" fill="#ffd98a" opacity={0.9} />
+        {[176, 196, 220].map((y, i) => (
+          <rect key={y} x={118 - i * 22} y={y} width={164 + i * 44} height={7 + i * 2} fill="#f8fafc" opacity={0.55} />))}
+        <g>
+          <rect x="256" y="188" width="86" height="24" rx="8" fill="#c2185b" />
+          <path d="M272 190 q10 -16 30 -16 h18 q14 0 20 16 Z" fill="#e84393" />
+          <circle cx="278" cy="214" r="10" fill="#14100e" /><circle cx="322" cy="214" r="10" fill="#14100e" />
+          <circle cx="278" cy="214" r="4" fill="#cbd5e1" /><circle cx="322" cy="214" r="4" fill="#cbd5e1" />
+        </g>
+      </>)}
+      {id === "studio" && (<>
+        <path d="M0 0 H400 V150 Q400 216 300 222 H100 Q0 216 0 150 Z" fill="#ffffff" opacity={0.07} />
+        <polygon points="52,36 168,224 252,224" fill="#ffb340" opacity={0.30} />
+        <polygon points="348,36 150,224 238,224" fill="#2dd4bf" opacity={0.26} />
+        <polygon points="200,20 168,224 238,224" fill="#ec4899" opacity={0.20} />
+        <rect y="220" width="400" height="20" fill={`url(#gnd${uid})`} />
+        <circle cx="52" cy="36" r="9" fill="#ffb340" /><circle cx="348" cy="36" r="9" fill="#2dd4bf" />
+        <circle cx="200" cy="22" r="8" fill="#ec4899" />
+        <ellipse cx="204" cy="226" rx="66" ry="7" fill="#ffd98a" opacity={0.5} />
+        <g fill="#0d0812"><circle cx="204" cy="168" r="13" />
+          <path d="M190 226 q2 -46 14 -46 t14 46 Z" /></g>
+      </>)}
+      {id === "room" && (<>
+        <rect width="400" height="240" fill="#a86f44" />
+        <rect x="52" y="26" width="150" height="150" rx="6" fill={`url(#sky${uid})`} />
+        <circle cx="128" cy="66" r="44" fill={`url(#glow${uid})`} />
+        <circle cx="128" cy="66" r="20" fill={a.sun} />
+        <path d="M52 150 Q110 118 202 142 V176 H52 Z" fill="#3d7a4a" />
+        <rect x="122" y="26" width="7" height="150" fill="#5c3a22" />
+        <rect x="52" y="96" width="150" height="7" fill="#5c3a22" />
+        <polygon points="202,60 400,150 400,240 202,190" fill="#ffd98a" opacity={0.28} />
+        <rect y="196" width="400" height="44" fill={`url(#gnd${uid})`} />
+        <g fill={a.near}>
+          <rect x="96" y="176" width="150" height="34" rx="10" />
+          <rect x="86" y="160" width="34" height="50" rx="10" /><rect x="222" y="160" width="34" height="50" rx="10" />
+        </g>
+        <rect x="316" y="118" width="6" height="82" fill={a.near} />
+        <polygon points="296,118 342,118 330,84 308,84" fill="#ffb340" />
+        <circle cx="319" cy="106" r="30" fill={`url(#glow${uid})`} />
+      </>)}
+      {id === "cafe" && (<>
+        <rect width="400" height="240" fill="#6e4226" />
+        <path d="M36 196 V84 a58 58 0 0 1 116 0 V196 Z" fill={`url(#sky${uid})`} />
+        <path d="M36 168 Q94 140 152 162 V196 H36 Z" fill="#3d7a4a" opacity={0.85} />
+        <rect x="90" y="30" width="7" height="166" fill="#4a2c18" />
+        {[216, 288, 352].map((x) => (
+          <g key={x}>
+            <rect x={x - 2} y="0" width="4" height="52" fill="#2c1a0e" />
+            <polygon points={`${x - 24},84 ${x + 24},84 ${x + 12},52 ${x - 12},52`} fill="#ffb340" />
+            <circle cx={x} cy="88" r="26" fill={`url(#glow${uid})`} />
+            <circle cx={x} cy="86" r="6" fill="#fff3b0" />
+          </g>
+        ))}
+        <rect y="198" width="400" height="42" fill={`url(#gnd${uid})`} />
+        <g fill={a.near}>
+          <ellipse cx="238" cy="196" rx="46" ry="8" /><rect x="234" y="196" width="8" height="34" />
+          <ellipse cx="340" cy="202" rx="38" ry="7" /><rect x="336" y="202" width="8" height="30" />
+          <rect x="176" y="182" width="12" height="42" rx="4" /><rect x="290" y="186" width="12" height="40" rx="4" />
+        </g>
+        <rect x="222" y="178" width="13" height="14" rx="3" fill="#fff7e8" />
+        <rect x="328" y="186" width="12" height="12" rx="3" fill="#fbcfe8" />
+      </>)}
+    </svg>
+  );
+}
+/** Hero backdrop: golden-hour skyline, light cones, filmstrip base. */
+function HeroScene() {
+  return (
+    <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+      <div className="absolute inset-0 opacity-90">
+        <EnvArt id="rooftop" className="block h-full w-full" />
+      </div>
+      <div className="absolute inset-0 bg-gradient-to-r from-[#170f24]/92 via-[#2a1430]/78 to-[#451b2e]/35" />
+      <div className="absolute inset-0 bg-gradient-to-t from-[#170f24]/85 via-transparent to-[#170f24]/30" />
+      <svg viewBox="0 0 1200 600" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 h-full w-full">
+        <polygon points="90,40 430,600 640,600" fill="#ffb340" opacity="0.13" />
+        <polygon points="1120,30 700,600 900,600" fill="#2dd4bf" opacity="0.11" />
+        <polygon points="620,0 520,600 760,600" fill="#ec4899" opacity="0.08" />
+        {[[180, 90], [340, 60], [520, 110], [760, 70], [940, 120], [1080, 80], [440, 160], [860, 180]].map(([x, y], i) => (
+          <circle key={i} cx={x} cy={y} r={i % 3 === 0 ? 3 : 2} fill="#ffe9c4" opacity={0.75} />))}
+      </svg>
+    </div>
   );
 }
 
@@ -8422,8 +8629,8 @@ export function App() {
 
   const axis = scene.showAxis && cast.length >= 2 ? [cast[0]!, cast[1]!] as const : null;
   const btn = "rounded-[3px] px-3 py-1.5 text-[13px] font-semibold text-[var(--dim)] underline decoration-transparent underline-offset-4 hover:text-[var(--text)] hover:decoration-[var(--accent-bright)] disabled:opacity-35";
-  const btnActive = "rounded-[3px] border border-[var(--ink)] bg-[var(--ink)] px-5 py-2 text-[13px] font-bold text-[#f3efe3] hover:bg-[var(--accent)] hover:border-[var(--accent)] disabled:opacity-40";
-  const panelTitle = "ss-kicker flex items-center gap-2 text-[var(--text)] after:h-px after:flex-1 after:bg-[var(--border)]";
+  const btnActive = "rounded-[10px] bg-gradient-to-r from-[#e86a10] to-[#c2185b] px-5 py-2 text-[13px] font-bold text-[#fff8ec] shadow-[0_8px_20px_rgba(232,106,16,0.38)] hover:brightness-110 disabled:opacity-40";
+  const panelTitle = "ss-kicker flex items-center gap-2 text-[var(--text)] before:h-3.5 before:w-1 before:rounded-full before:bg-gradient-to-b before:from-[#e86a10] before:to-[#c2185b] after:h-px after:flex-1 after:bg-[var(--border)]";
 
   /* ---- Site navigation: full bar on dashboard + info pages, compact in the
      editor header/menu so the workspace stays usable. ---- */
@@ -8579,90 +8786,94 @@ export function App() {
     `whitespace-nowrap px-2 py-2 text-[13px] font-bold underline underline-offset-[6px] ${
       active ? "text-[var(--accent)] decoration-[var(--accent-bright)] decoration-2"
         : "text-[var(--dim)] decoration-transparent hover:text-[var(--text)] hover:decoration-[var(--accent-bright)]"}`;
+  const siteNavLinkCls = (active: boolean) =>
+    `whitespace-nowrap rounded-full px-3 py-2 text-[13px] font-bold transition-colors ${
+      active ? "bg-[#ffb340]/20 text-[#ffd98a]"
+        : "text-[#e9dfc6] hover:bg-white/10 hover:text-[#fff7e8]"}`;
   const initials = session
     ? session.user.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "S"
     : "";
   const siteNav = (
-    <header className={`sticky top-0 z-40 flex-none border-b border-[var(--border-strong)] bg-[var(--surface)] pt-safe transition-shadow duration-200 ${navScrolled ? "shadow-[0_8px_24px_rgba(29,25,18,0.10)]" : ""}`}>
+    <header className="ss-nav-dark sticky top-0 z-40 flex-none pt-safe text-[#fff7e8]">
       <div className="mx-auto flex w-full max-w-7xl items-center gap-2 px-4 sm:gap-3 sm:px-6">
         <button type="button" aria-label="StudioSim — go to homepage" onClick={() => goPage("home")}
           className="flex shrink-0 items-center gap-2.5 py-2.5 pr-1 text-left">
           <LogoMark size={36} />
           <span className="leading-none">
-            <span className="font-display block text-[22px] font-semibold">StudioSim</span>
-            <span className="mt-1 hidden text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--dim)] min-[480px]:block">
+            <span className="font-display block text-[22px] font-semibold text-[#fff7e8]">StudioSim</span>
+            <span className="mt-1 hidden text-[10px] font-semibold uppercase tracking-[0.14em] text-[#ffb340] min-[480px]:block">
               Cinematic scene simulator</span>
           </span>
         </button>
         <nav aria-label="Main navigation" className="ml-4 hidden items-center xl:flex">
           {navItems.map((n) => (
             <button key={n.key} type="button" aria-current={n.active ? "page" : undefined}
-              className={navLinkCls(n.active)} onClick={n.go}>{n.label}</button>
+              className={siteNavLinkCls(n.active)} onClick={n.go}>{n.label}</button>
           ))}
         </nav>
         <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button type="button" aria-label="Search sets, templates and gear (Ctrl K)"
             title="Search sets, templates, gear, bodies and lenses (Ctrl/⌘+K)"
-            className="hidden h-10 w-10 place-items-center rounded-[3px] text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)] lg:grid"
+            className="hidden h-10 w-10 place-items-center rounded-full text-[#e9dfc6] hover:bg-white/10 hover:text-[#ffd98a] lg:grid"
             onClick={() => { setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}>
             <IconMemo name="search" size={18} />
           </button>
           {session ? (<>
             <span className="flex items-center gap-2.5" title={`${session.user.email} — signed in as ${ROLE_LABEL[session.user.role]}`}>
-              <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--ink)] text-[12px] font-bold text-[#f5b95e]">{initials}</span>
+              <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#e86a10] to-[#c2185b] text-[12px] font-bold text-[#fff7e8]">{initials}</span>
               <span className="hidden leading-tight min-[900px]:block">
-                <span className="block max-w-36 truncate text-[13px] font-bold">{session.user.name}</span>
-                <span className="block text-[11px] font-semibold text-[var(--dim)]">{ROLE_LABEL[session.user.role]}</span>
+                <span className="block max-w-36 truncate text-[13px] font-bold text-[#fff7e8]">{session.user.name}</span>
+                <span className="block text-[11px] font-semibold text-[#ffb340]">{ROLE_LABEL[session.user.role]}</span>
               </span>
             </span>
             <button type="button" className={`${btnActive} px-3.5 sm:px-5`} onClick={() => goPage("editor")}>Open Studio</button>
             <button type="button" aria-label={`Sign out ${session.user.name}`}
-              className="hidden px-2 py-2 text-[13px] font-bold text-[var(--dim)] hover:text-[var(--text)] min-[900px]:block"
+              className="hidden px-2 py-2 text-[13px] font-bold text-[#e9dfc6] hover:text-[#ffd98a] min-[900px]:block"
               onClick={() => void signOut()}>Sign out</button>
           </>) : (<>
             <button type="button" aria-label="Sign in to StudioSim"
-              className="hidden px-2.5 py-2 text-[13.5px] font-bold text-[var(--text)] hover:text-[var(--accent)] sm:block"
+              className="hidden px-2.5 py-2 text-[13.5px] font-bold text-[#fff7e8] hover:text-[#ffd98a] sm:block"
               onClick={() => goLogin("editor")}>Sign in</button>
             <button type="button" aria-label="Get started with StudioSim — create a free account"
               className={`${btnActive} px-4 sm:px-5`} onClick={() => goLogin("editor", "register")}>Get started</button>
           </>)}
           <button type="button" aria-label={navOpen ? "Close navigation menu" : "Open navigation menu"}
             aria-expanded={navOpen} aria-haspopup="true" onClick={() => setNavOpen(!navOpen)}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-[3px] text-[var(--text)] hover:bg-[var(--surface2)] xl:hidden">
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-[#fff7e8] hover:bg-white/10 xl:hidden">
             <IconMemo name={navOpen ? "close" : "menu"} size={22} />
           </button>
         </div>
       </div>
       {navOpen && (
-        <nav aria-label="Main navigation — mobile" className="ss-pop border-t border-[var(--border)] bg-[var(--surface)] xl:hidden">
+        <nav aria-label="Main navigation — mobile" className="ss-pop border-t border-[#ffb340]/25 xl:hidden">
           <div className="mx-auto grid w-full max-w-7xl grid-cols-2 px-4 py-2 sm:px-6">
             {navItems.map((n) => (
               <button key={n.key} type="button" aria-current={n.active ? "page" : undefined}
-                className={`border-b border-[var(--border)] px-1 py-3 text-left text-[14.5px] font-bold ${
-                  n.active ? "text-[var(--accent)]" : "text-[var(--text)]"}`}
+                className={`border-b border-white/10 px-1 py-3 text-left text-[14.5px] font-bold ${
+                  n.active ? "text-[#ffd98a]" : "text-[#fff7e8]"}`}
                 onClick={n.go}>{n.label}</button>
             ))}
-            <button type="button" className="border-b border-[var(--border)] px-1 py-3 text-left text-[14.5px] font-bold"
+            <button type="button" className="border-b border-white/10 px-1 py-3 text-left text-[14.5px] font-bold text-[#fff7e8]"
               onClick={() => { setNavOpen(false); openPresentation(); }}>Present to Class</button>
           </div>
-          <button type="button" className="flex w-full items-center gap-2.5 border-t border-[var(--border)] px-4 py-3 text-left text-[14px] font-bold sm:px-6"
+          <button type="button" className="flex w-full items-center gap-2.5 border-t border-white/10 px-4 py-3 text-left text-[14px] font-bold text-[#fff7e8] sm:px-6"
             onClick={() => { setNavOpen(false); setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}>
             <IconMemo name="search" size={16} /> Search sets, templates and gear</button>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] px-4 py-3.5 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 px-4 py-3.5 sm:px-6">
             {session ? (<>
               <span className="flex min-w-0 items-center gap-2.5">
-                <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--ink)] text-[12px] font-bold text-[#f5b95e]">{initials}</span>
+                <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#e86a10] to-[#c2185b] text-[12px] font-bold text-[#fff7e8]">{initials}</span>
                 <span className="min-w-0 text-[13.5px]"><strong className="block truncate">{session.user.name}</strong>
-                  <span className="text-[var(--dim)]">{ROLE_LABEL[session.user.role]} · {session.user.email}</span></span>
+                  <span className="text-[#cbbd9d]">{ROLE_LABEL[session.user.role]} · {session.user.email}</span></span>
               </span>
               <span className="flex gap-2">
                 <button type="button" className={btnActive} onClick={() => goPage("editor")}>Open Studio</button>
-                <button type="button" className="rounded-[3px] border border-[var(--border-strong)] px-4 py-2 text-[13px] font-bold" onClick={() => void signOut()}>Sign out</button>
+                <button type="button" className="rounded-[10px] border border-[#ffb340]/50 px-4 py-2 text-[13px] font-bold text-[#ffd98a] hover:bg-white/10" onClick={() => void signOut()}>Sign out</button>
               </span>
             </>) : (<>
-              <span className="text-[13.5px] text-[var(--dim)]">Free for the class demo — demo roles included.</span>
+              <span className="text-[13.5px] text-[#cbbd9d]">Free for the class demo — demo roles included.</span>
               <span className="flex gap-2">
-                <button type="button" className="rounded-[3px] border border-[var(--border-strong)] px-4 py-2 text-[13px] font-bold" onClick={() => goLogin("editor")}>Sign in</button>
+                <button type="button" className="rounded-[10px] border border-[#ffb340]/50 px-4 py-2 text-[13px] font-bold text-[#ffd98a] hover:bg-white/10" onClick={() => goLogin("editor")}>Sign in</button>
                 <button type="button" className={btnActive} onClick={() => goLogin("editor", "register")}>Get started</button>
               </span>
             </>)}
@@ -8673,17 +8884,17 @@ export function App() {
   );
   const footerCol = (title: string, links: { label: string; go?: () => void; href?: string }[]) => (
     <nav aria-label={`Footer — ${title}`}>
-      <h3 className="text-[12px] font-bold uppercase tracking-[0.14em] text-[var(--dim)]">{title}</h3>
+      <h3 className="text-[12px] font-bold uppercase tracking-[0.14em] text-[#ffb340]">{title}</h3>
       <ul className="mt-3 space-y-1">
         {links.map((l) => (
           <li key={l.label}>
             {l.href ? (
               <a href={l.href} target="_blank" rel="noreferrer"
-                className="inline-block py-1 text-[13.5px] font-semibold text-[var(--text)] underline decoration-transparent underline-offset-4 hover:text-[var(--accent)] hover:decoration-[var(--accent-bright)]">
+                className="inline-block py-1 text-[13.5px] font-semibold text-[#e9dfc6] underline decoration-transparent underline-offset-4 hover:text-[#ffd98a] hover:decoration-[#ffb340]">
                 {l.label} ↗</a>
             ) : (
               <button type="button" onClick={l.go}
-                className="py-1 text-left text-[13.5px] font-semibold text-[var(--text)] underline decoration-transparent underline-offset-4 hover:text-[var(--accent)] hover:decoration-[var(--accent-bright)]">
+                className="py-1 text-left text-[13.5px] font-semibold text-[#e9dfc6] underline decoration-transparent underline-offset-4 hover:text-[#ffd98a] hover:decoration-[#ffb340]">
                 {l.label}</button>
             )}
           </li>
@@ -8692,17 +8903,17 @@ export function App() {
     </nav>
   );
   const siteFooter = (
-    <footer className="mt-20 border-t-2 border-[var(--ink)] pb-4 pt-10">
+    <footer className="ss-night-band relative mt-20 overflow-hidden rounded-[24px] px-6 pb-6 pt-10 text-[#f3efe3] shadow-[0_24px_54px_rgba(60,24,60,0.30)] sm:px-9">
       <div className="grid gap-10 md:grid-cols-[1.4fr_1fr_1fr_1fr]">
         <div>
           <p className="flex items-center gap-2.5"><LogoMark size={34} />
-            <span className="font-display text-[22px] font-semibold">StudioSim</span></p>
-          <p className="mt-3 max-w-xs text-[13.5px] leading-relaxed text-[var(--dim)]">
+            <span className="font-display text-[22px] font-semibold text-[#fff7e8]">StudioSim</span></p>
+          <p className="mt-3 max-w-xs text-[13.5px] leading-relaxed text-[#d8cbae]">
             The cinematic scene and lighting simulator. Plan the scene before you roll —
             in any location, with real cameras, lenses and motivated light.
           </p>
-          <p className="mt-4 text-[12.5px] leading-relaxed text-[var(--dim)]">
-            Built by <strong className="text-[var(--text)]">Dhyey V. Seta</strong> (ku2407u1042)<br />
+          <p className="mt-4 text-[12.5px] leading-relaxed text-[#cbbd9d]">
+            Built by <strong className="text-[#ffd98a]">Dhyey V. Seta</strong> (ku2407u1042)<br />
             B.Tech CSE Cybersecurity, Karnavati University
           </p>
         </div>
@@ -8726,10 +8937,10 @@ export function App() {
           { label: "Create account", go: () => goLogin("editor", "register") },
         ])}
       </div>
-      <div className="mt-10 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-[var(--border)] pt-5 text-[12px] text-[var(--dim)]">
+      <div className="mt-10 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-white/15 pt-5 text-[12px] text-[#cbbd9d]">
         <p>© {new Date().getFullYear()} StudioSim · Dhyey V. Seta</p>
         <p>Software Engineering project · Unitedworld Institute of Technology, Karnavati University</p>
-        <p className="ml-auto font-mono text-[11px]">Plan the scene before you roll.</p>
+        <p className="ml-auto font-mono text-[11px] text-[#ffb340]">Plan the scene before you roll.</p>
       </div>
     </footer>
   );
@@ -8763,9 +8974,9 @@ export function App() {
       <div className="mx-auto w-full max-w-6xl px-4 pb-12 pt-8 sm:px-6 lg:pt-12">
         <p className="ss-kicker flex items-center gap-3 text-[var(--accent)]">
           <span>{num} — {kicker}</span>
-          <span aria-hidden className="h-px flex-1 bg-[var(--border-strong)]" />
+          <span aria-hidden className="h-[3px] flex-1 rounded-full bg-gradient-to-r from-[#e86a10] via-[#c2185b] to-[#0e7c86]" />
         </p>
-        <h1 className="font-display mt-5 max-w-3xl text-[40px] font-medium leading-[1.04] sm:text-[56px]">{title}</h1>
+        <h1 className="font-display mt-5 max-w-3xl text-[44px] font-semibold leading-[1.03] sm:text-[62px]">{title}</h1>
         <p className="mt-5 max-w-2xl text-[15.5px] leading-relaxed text-[var(--dim)]">{lede}</p>
         {body}
         {siteFooter}
@@ -9050,7 +9261,11 @@ export function App() {
     <div key="login" className="ss-page-in ss-page-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--surface)]">
       <div className="grid min-h-full lg:grid-cols-[1.05fr_1fr]">
         {/* Brand panel */}
-        <aside className="relative overflow-hidden bg-[#171310] px-5 py-7 text-[#f3efe3] sm:px-10 lg:flex lg:flex-col lg:px-14 lg:py-12">
+        <aside className="ss-night-band relative overflow-hidden px-5 py-7 text-[#f3efe3] sm:px-10 lg:flex lg:flex-col lg:px-14 lg:py-12 [&>*]:relative [&>*]:z-10">
+          <div aria-hidden className="pointer-events-none absolute inset-0 !z-0">
+            <div className="absolute inset-0 opacity-55"><EnvArt id="neon" className="block h-full w-full" /></div>
+            <div className="absolute inset-0 bg-gradient-to-t from-[#170f24] via-[#2a1430]/72 to-[#170f24]/45" />
+          </div>
           <button type="button" aria-label="StudioSim — back to homepage" onClick={() => setScreen("home")}
             className="flex items-center gap-2.5 text-left">
             <LogoMark size={38} />
@@ -9061,7 +9276,7 @@ export function App() {
             </span>
           </button>
           <h1 className="font-display mt-7 max-w-md text-[34px] font-medium leading-[1.08] text-[#fff7e8] sm:text-[44px] lg:mt-14">
-            Plan the scene before you <em className="text-[#f5b95e]">roll.</em>
+            Plan the scene before you <em className="ss-grad-text">roll.</em>
           </h1>
           <p className="mt-4 hidden max-w-md text-[15px] leading-relaxed text-[#d8cbae] sm:block">
             Block actors, cameras and motivated light in any location, preview the exact
@@ -9104,7 +9319,7 @@ export function App() {
 
         {/* Sign-in panel */}
         <section aria-label={authMode === "signin" ? "Sign in" : "Create account"}
-          className="flex flex-col px-5 py-8 sm:px-10 lg:px-14 lg:py-12">
+          className="ss-auth-bg flex flex-col px-5 py-8 sm:px-10 lg:px-14 lg:py-12">
           <div className="ss-auth-fade mx-auto w-full max-w-md">
             <button type="button" onClick={() => setScreen("home")}
               className="text-[13px] font-bold text-[var(--dim)] underline decoration-[var(--border-strong)] underline-offset-4 hover:text-[var(--accent)]">
@@ -9143,7 +9358,7 @@ export function App() {
               {([["signin", "Sign in"], ["register", "Create account"]] as const).map(([m, label]) => (
                 <button key={m} type="button" role="tab" aria-selected={authMode === m}
                   className={`flex-1 rounded-[3px] px-3 py-2 text-[13.5px] font-bold transition-colors duration-200 ${
-                    authMode === m ? "bg-[var(--ink)] text-[#f3efe3]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                    authMode === m ? "bg-gradient-to-r from-[#e86a10] to-[#c2185b] text-[#fff8ec] shadow-[0_6px_16px_rgba(232,106,16,0.35)]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
                   onClick={() => { setAuthMode(m); setAuthError(""); }}>{label}</button>
               ))}
             </div>
@@ -9180,7 +9395,7 @@ export function App() {
                     <legend className="text-[13px] font-bold">Role</legend>
                     <div className="mt-1.5 grid grid-cols-2 gap-2">
                       {([["owner", "Owner", "Build & share sets"], ["reviewer", "Reviewer", "View, comment, approve"]] as const).map(([r, label, hint]) => (
-                        <label key={r} className={`cursor-pointer rounded-[4px] border px-3.5 py-3 transition-colors duration-200 ${authForm.role === r ? "border-[var(--ink)] bg-[var(--accent-soft)]" : "border-[var(--border)] hover:border-[var(--border-strong)]"}`}>
+                        <label key={r} className={`cursor-pointer rounded-[12px] border-2 px-3.5 py-3 transition-colors duration-200 ${authForm.role === r ? (r === "owner" ? "border-[#e86a10] bg-[#fbe3ba]" : "border-[#0e7c86] bg-[#d7f2ee]") : "border-[var(--border)] bg-white/60 hover:border-[var(--border-strong)]"}`}>
                           <span className="flex items-center gap-2 text-[14px] font-bold">
                             <input type="radio" name="register-role" value={r} checked={authForm.role === r}
                               aria-label={`Register as ${label}`}
@@ -9226,8 +9441,9 @@ export function App() {
               {DEMO_ACCOUNTS.map((a) => (
                 <button key={a.role} type="button" disabled={authBusy}
                   aria-label={`Sign in as ${ROLE_LABEL[a.role]} demo — ${a.email}`}
-                  className="flex w-full items-center gap-3 py-3 text-left disabled:opacity-50"
+                  className="group flex w-full items-center gap-3 rounded-[10px] px-2 py-3 text-left transition-colors hover:bg-white/70 disabled:opacity-50"
                   onClick={() => demoSignIn(a, "editor")}>
+                  <span aria-hidden className={`h-9 w-1.5 shrink-0 rounded-full ${a.role === "owner" ? "bg-gradient-to-b from-[#ffb340] to-[#c2185b]" : a.role === "reviewer" ? "bg-gradient-to-b from-[#2dd4bf] to-[#0e7c86]" : "bg-gradient-to-b from-[#8b5cf6] to-[#2a1450]"}`} />
                   <span className="min-w-0 flex-1">
                     <span className="block text-[14px] font-bold text-[var(--text)]">{ROLE_LABEL[a.role]} demo</span>
                     <span className="block text-[12px] leading-snug text-[var(--dim)]">{a.email} · {a.blurb}</span>
@@ -9537,27 +9753,29 @@ export function App() {
           onClick={copySlotToOther}>Copy {activeSlot} → {activeSlot === "A" ? "B" : "A"}</button>
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2" role="group" aria-label="Cinematic looks presets">
-        {CINE_LOOKS.map((look) => (
+        {CINE_LOOKS.map((look, li) => (
           <button key={look.id} type="button" disabled={!canEdit}
             aria-pressed={scene.lookId === look.id}
             aria-label={`Apply ${look.name} cinematic look`}
-            className={`card-lift overflow-hidden rounded-[4px] border text-left disabled:opacity-45 ${scene.lookId === look.id
-              ? "border-[#96450a] ring-2 ring-[#96450a]/50"
-              : "border-[var(--border)] hover:border-[var(--border-strong)]"}`}
+            className={`card-lift overflow-hidden rounded-[12px] border text-left disabled:opacity-45 ${scene.lookId === look.id
+              ? "border-[#e86a10] ring-2 ring-[#e86a10]/60"
+              : "border-[var(--border)] hover:border-[var(--accent-bright)]"}`}
             onClick={() => applyLook(look)}>
-            <span aria-hidden className="relative block h-16 overflow-hidden"
-              style={{ background: `color-mix(in srgb, ${look.tint} 62%, #241a0c)` }}>
+            <span aria-hidden className="relative block h-[72px] overflow-hidden"
+              style={{ background: `linear-gradient(135deg, ${look.tint} 0%, ${["#22d3ee", "#ffb340", "#93c5fd", "#f59e0b", "#fde68a", "#ec4899", "#d97706", "#166534", "#fb7185", "#84cc16"][li]} 135%)` }}>
+              <span className="absolute inset-x-0 top-0 h-[9px] bg-black/90" />
+              <span className="absolute inset-x-0 bottom-0 h-[9px] bg-black/90" />
               {look.lights.map((ll, i) => (
                 <span key={i} className="absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#fff3cf] shadow-[0_0_8px_3px_rgba(255,233,176,0.55)]"
                   style={{ left: `${50 + ll.dx * 4.2}%`, top: `${52 + ll.dy * 4.2}%` }} />
               ))}
               <span className="absolute left-1/2 top-[38%] h-5 w-5 -translate-x-1/2 rounded-full bg-[#171310]/85" />
               <span className="absolute bottom-0 left-1/2 h-6 w-10 -translate-x-1/2 rounded-t-full bg-[#171310]/85" />
-              <span className="absolute bottom-1 right-1 rounded-[2px] bg-black/60 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fff7e8]">
+              <span className="absolute bottom-[13px] right-1 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[10px] font-bold text-[#ffd98a]">
                 {look.lights.length} lights
               </span>
               {scene.lookId === look.id && (
-                <span className="absolute left-1 top-1 rounded-[2px] bg-[#96450a] px-1.5 py-0.5 text-[10px] font-bold text-[#fff7e8]">Applied</span>
+                <span className="absolute left-1 top-[13px] rounded-full bg-gradient-to-r from-[#e86a10] to-[#c2185b] px-2 py-0.5 text-[10px] font-bold text-[#fff7e8]">Applied</span>
               )}
             </span>
             <span className="block bg-[var(--surface)] px-2.5 py-2">
@@ -9835,16 +10053,18 @@ export function App() {
           <div className="mx-auto w-full max-w-7xl px-4 pb-12 pt-5 sm:px-6 lg:py-10">
 
             {/* Official homepage hero */}
-            <section aria-label="StudioSim introduction" className="grid items-center gap-10 pt-4 lg:grid-cols-[1fr_1.08fr] lg:gap-14 lg:pt-8">
+            <section aria-label="StudioSim introduction" className="ss-night-band relative overflow-hidden rounded-[28px] px-6 py-10 text-[#fff7e8] shadow-[0_30px_70px_rgba(60,24,60,0.38)] sm:px-10 lg:px-12 lg:py-14">
+              <HeroScene />
+              <div className="relative z-10 grid items-center gap-10 lg:grid-cols-[1fr_1.08fr] lg:gap-14">
               <div className="ss-fade-up">
-                <p className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-1.5 text-[12px] font-bold text-[var(--accent)]">
-                  <span aria-hidden className="h-2 w-2 rounded-full bg-emerald-600" />
+                <p className="ss-glass inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px] font-bold text-[#ffd98a]">
+                  <span aria-hidden className="ss-rec h-2 w-2 rounded-full bg-[#ff5e5e]" />
                   Cinematic scene &amp; lighting simulator
                 </p>
-                <h1 className="font-display mt-6 text-[46px] font-medium leading-[1.02] sm:text-[68px]">
-                  Plan the scene<br />before you <em className="text-[var(--accent)]">roll.</em>
+                <h1 className="font-display mt-6 text-[50px] font-semibold leading-[1.0] text-[#fff7e8] sm:text-[76px]">
+                  Plan the scene<br />before you <em className="ss-grad-text">roll.</em>
                 </h1>
-                <p className="mt-5 max-w-lg text-[16.5px] leading-relaxed text-[var(--dim)]">
+                <p className="mt-5 max-w-lg text-[16.5px] leading-relaxed text-[#e9dfc6]">
                   StudioSim lets filmmakers block actors, cameras and motivated light in any
                   location — forest, street, rooftop, rainy alley, cafe or studio stage —
                   preview the exact frame, and walk on set with a shot list and call sheet.
@@ -9859,27 +10079,27 @@ export function App() {
                       Start planning — it&apos;s free</button>
                   )}
                   <button type="button" aria-label="Watch the demo — Present to Class presentation"
-                    className="flex items-center gap-2 rounded-[3px] border border-[var(--ink)] bg-[var(--surface)] px-6 py-3.5 text-[14.5px] font-bold hover:bg-[var(--surface2)]"
+                    className="ss-glass flex items-center gap-2 rounded-[10px] px-6 py-3.5 text-[14.5px] font-bold text-[#fff7e8]"
                     onClick={openPresentation}>
                     <IconMemo name="present" size={17} /> Watch demo</button>
                 </div>
-                <p className="mt-4 text-[13px] text-[var(--dim)]">
+                <p className="mt-4 text-[13px] text-[#cbbd9d]">
                   {session
-                    ? <>Signed in as <strong className="text-[var(--text)]">{session.user.name}</strong> ({ROLE_LABEL[session.user.role]}) — your sets are below.</>
+                    ? <>Signed in as <strong className="text-[#ffd98a]">{session.user.name}</strong> ({ROLE_LABEL[session.user.role]}) — your sets are below.</>
                     : "Free demo accounts for Owner, Reviewer and Administrator · No install · Runs in your browser"}
                 </p>
                 <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2" role="group" aria-label="Quick starts">
-                  <button type="button" className="text-[13.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-[5px] hover:text-[var(--text)]"
+                  <button type="button" className="text-[13.5px] font-bold text-[#ffd98a] underline decoration-[#ffb340]/70 underline-offset-[5px] hover:text-[#fff7e8]"
                     onClick={() => loadDoc({ scene: { ...DEFAULT_SCENE, name: "Untitled set" }, items: [], shots: [], keys: {} }, null)}>
                     + New set</button>
-                  <button type="button" className="text-[13.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-[5px] hover:text-[var(--text)]"
+                  <button type="button" className="text-[13.5px] font-bold text-[#7dd3fc] underline decoration-[#2dd4bf]/70 underline-offset-[5px] hover:text-[#fff7e8]"
                     onClick={() => goPage("editor")}>
                     Continue “{scene.name}”</button>
                   <button type="button" aria-label="Load the one-click class demo set"
-                    className="text-[13.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-[5px] hover:text-[var(--text)]"
+                    className="text-[13.5px] font-bold text-[#f9a8d4] underline decoration-[#ec4899]/70 underline-offset-[5px] hover:text-[#fff7e8]"
                     onClick={loadDemoSet}>
                     Load demo set</button>
-                  <button type="button" className="text-[13.5px] font-bold text-[var(--dim)] underline decoration-[var(--border-strong)] underline-offset-[5px] hover:text-[var(--accent)]"
+                  <button type="button" className="text-[13.5px] font-bold text-[#cbbd9d] underline decoration-white/40 underline-offset-[5px] hover:text-[#ffd98a]"
                     onClick={() => { setSearchQuery(""); setSearchIdx(0); setSearchOpen(true); }}>
                     Search everything ⌘K</button>
                 </div>
@@ -9888,7 +10108,7 @@ export function App() {
               {/* Product preview — the real editor plan, in a browser frame */}
               <div className="ss-fade-up" style={{ animationDelay: "90ms" }}>
                 <button type="button" aria-label={`Open current set ${scene.name} in the Studio editor`}
-                  className="group block w-full overflow-hidden rounded-[8px] border border-[var(--border-strong)] bg-[var(--surface)] text-left shadow-[0_24px_50px_rgba(29,25,18,0.16)] transition-shadow duration-200 hover:shadow-[0_28px_60px_rgba(29,25,18,0.22)]"
+                  className="group block w-full rotate-[1.1deg] overflow-hidden rounded-[16px] border border-[#ffb340]/40 bg-[#fffaf0] text-left text-[var(--text)] shadow-[0_34px_70px_rgba(0,0,0,0.5)] transition-all duration-300 hover:rotate-0 hover:shadow-[0_40px_84px_rgba(0,0,0,0.55)]"
                   onClick={() => goPage("editor")}>
                   <span className="flex items-center gap-2 border-b border-[var(--border)] bg-[var(--surface2)] px-4 py-3" aria-hidden>
                     <span className="h-2.5 w-2.5 rounded-full bg-[#e04a3a]" />
@@ -9913,22 +10133,36 @@ export function App() {
                       Open Studio →</span>
                   </span>
                 </button>
-                <p className="mt-3 text-center text-[12.5px] text-[var(--dim)]">
+                <p className="mt-4 text-center text-[12.5px] font-medium text-[#cbbd9d]">
                   Live preview of your current set — drag, light and frame it in the Studio.
                 </p>
               </div>
+              </div>
             </section>
 
+            {/* Environment marquee */}
+            <div className="ss-marquee relative mt-6 overflow-hidden rounded-full border border-[var(--border-strong)] bg-[#1c1220] py-2.5 shadow-[0_12px_28px_rgba(60,24,60,0.25)]" aria-hidden>
+              <div className="ss-marquee-track flex w-max items-center gap-8 pr-8">
+                {[...ENVIRONMENTS, ...ENVIRONMENTS].map((e, i) => (
+                  <span key={`${e.id}-${i}`} className="flex items-center gap-2.5 whitespace-nowrap font-mono text-[11.5px] font-bold uppercase tracking-[0.14em] text-[#e9dfc6]">
+                    <span className="h-2.5 w-2.5 rounded-full" style={{ background: `linear-gradient(135deg, ${e.sky[0]}, ${e.ground[0]})` }} />
+                    {e.label}
+                    <span className="text-[#ffb340]">✦</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
             {/* Trust stats */}
-            <div aria-label="StudioSim at a glance" className="mt-14 grid grid-cols-2 border-y-2 border-[var(--ink)] lg:grid-cols-4">
+            <div aria-label="StudioSim at a glance" className="mt-10 grid grid-cols-2 gap-3 lg:grid-cols-4">
               {([[`${ENVIRONMENTS.length}`, "cinematic environments", "forest, neon city, cafe & more"],
                  [`${BODIES.length}`, "camera bodies", "real sensors, mounts & prices"],
                  [`${LENSES.length}`, "attachable lenses", "mount- and crop-checked"],
                  [`${CINE_LOOKS.length}`, "cinematic looks", "neo-noir to golden hour"]] as const).map(([n, label, sub], i) => (
-                <div key={label} className={`px-5 py-6 ${i > 0 ? "border-l border-[var(--border)]" : ""} ${i >= 2 ? "border-t border-[var(--border)] lg:border-t-0" : ""} ${i === 2 ? "border-l-0 lg:border-l" : ""}`}>
-                  <p className="font-display text-[40px] font-semibold leading-none text-[var(--accent)]">{n}</p>
+                <div key={label} className={`card-lift rounded-[18px] px-5 py-6 text-[#fff7e8] shadow-[0_16px_34px_rgba(60,24,60,0.22)] ${["bg-gradient-to-br from-[#0b5e52] to-[#14b8a6]", "bg-gradient-to-br from-[#b34a08] to-[#f59e0b]", "bg-gradient-to-br from-[#7e1d5e] to-[#ec4899]", "bg-gradient-to-br from-[#2a1450] to-[#6d28d9]"][i]}`}>
+                  <p className="font-display text-[44px] font-semibold leading-none">{n}</p>
                   <p className="mt-2 text-[13.5px] font-bold">{label}</p>
-                  <p className="mt-0.5 text-[12.5px] text-[var(--dim)]">{sub}</p>
+                  <p className="mt-0.5 text-[12.5px] text-white/85">{sub}</p>
                 </div>
               ))}
             </div>
@@ -9938,7 +10172,7 @@ export function App() {
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div>
                   <p className="ss-kicker text-[var(--accent)]">Product</p>
-                  <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">
+                  <h2 className="font-display mt-3 text-[36px] font-semibold leading-[1.08] sm:text-[46px]">
                     Everything you need before the shoot</h2>
                   <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-[var(--dim)]">
                     One workspace for blocking, lighting, camera choice and production paperwork —
@@ -9954,11 +10188,12 @@ export function App() {
                    ["camera", "Camera simulator", `${BODIES.length} bodies and ${LENSES.length} lenses with focal length, aperture, ISO and shutter driving a true field-of-view frame preview.`],
                    ["clipboard", "Shot list & call sheet", "Plan coverage shot by shot, then export the shot list, storyboard, call sheet PDF and equipment budget for the crew."],
                    ["mic", "Podcast mode", "Mic pickup patterns, gain and RT60 echo scoring for solo and two-guest podcast sets, with acoustic treatment guidance."],
-                   ["share", "Share & review", "Send a revocable share code. Reviewers open the set read-only, comment and approve — Owners keep full control."]] as const).map(([icon, title, desc]) => (
-                  <article key={title} className="card-lift rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-6 hover:border-[var(--border-strong)]">
-                    <span className="grid h-11 w-11 place-items-center rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent)]">
-                      <IconMemo name={icon} size={22} strokeWidth={1.6} /></span>
-                    <h3 className="font-display mt-4 text-[20px] font-semibold">{title}</h3>
+                   ["share", "Share & review", "Send a revocable share code. Reviewers open the set read-only, comment and approve — Owners keep full control."]] as const).map(([icon, title, desc], fi) => (
+                  <article key={title} className="card-lift overflow-hidden rounded-[18px] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[0_8px_22px_rgba(120,64,10,0.08)] hover:border-[var(--border-strong)]">
+                    <span aria-hidden className={`-mx-6 -mt-6 mb-5 block h-1.5 bg-gradient-to-r ${["from-[#14b8a6] to-[#0e7c86]", "from-[#f59e0b] to-[#e86a10]", "from-[#ec4899] to-[#c2185b]", "from-[#6d28d9] to-[#2a1450]", "from-[#0ea5e9] to-[#2563eb]", "from-[#e84393] to-[#f59e0b]"][fi]}`} />
+                    <span className={`grid h-12 w-12 place-items-center rounded-[13px] text-white shadow-[0_10px_20px_rgba(60,24,60,0.25)] ${["bg-gradient-to-br from-[#14b8a6] to-[#0b5e52]", "bg-gradient-to-br from-[#ffb340] to-[#e86a10]", "bg-gradient-to-br from-[#ec4899] to-[#9d174d]", "bg-gradient-to-br from-[#8b5cf6] to-[#4c1d95]", "bg-gradient-to-br from-[#38bdf8] to-[#1d4ed8]", "bg-gradient-to-br from-[#f59e0b] to-[#c2185b]"][fi]}`}>
+                      <IconMemo name={icon} size={23} strokeWidth={1.7} /></span>
+                    <h3 className="font-display mt-4 text-[21px] font-semibold">{title}</h3>
                     <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--dim)]">{desc}</p>
                   </article>
                 ))}
@@ -9967,53 +10202,68 @@ export function App() {
 
             <section id="environments-section" aria-label="Environments" className="mt-20 scroll-mt-24">
               <p className="ss-kicker text-[var(--accent)]">Environments</p>
-              <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">Shoot anywhere</h2>
+              <h2 className="font-display mt-3 text-[36px] font-semibold leading-[1.08] sm:text-[46px]">Shoot anywhere</h2>
               <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-[var(--dim)]">
                 StudioSim is not a photoshoot-studio toy. Pick a place and the plan, the Frame
                 and the 3D preview re-dress themselves — sun through forest canopy, neon
                 practicals, rain in the backlight — with time-of-day, fog, rain and dust
                 under your hand.
               </p>
-              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <div className="mt-6 grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-5">
                 {ENVIRONMENTS.map((e) => (
                   <button key={e.id} type="button"
                     aria-label={`Start a scene in ${e.label} — ${e.template}`}
-                    className="card-lift group border border-[var(--border-strong)] bg-[var(--surface)] p-2 pb-3 text-left hover:border-[var(--ink)]"
+                    className="card-lift group overflow-hidden rounded-[16px] border border-[var(--border-strong)] bg-[var(--surface)] pb-3.5 text-left shadow-[0_10px_24px_rgba(60,24,60,0.14)] hover:border-[var(--accent-bright)]"
                     onClick={() => { loadDoc(templateDoc(e.template), null); flash(`${e.template} loaded — ${e.motivated}`); }}>
-                    <span aria-hidden className="block h-16 overflow-hidden border border-[var(--border)]"
-                      style={{ background: `linear-gradient(180deg, ${e.sky[0]} 0%, ${e.sky[1]} 58%, ${e.ground[0]} 58%, ${e.ground[1]} 100%)` }}>
-                      <span className="mt-2 block px-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.55)]">
+                    <span aria-hidden className="relative block h-32 overflow-hidden sm:h-36">
+                      <span className="absolute inset-0 transition-transform duration-500 group-hover:scale-[1.07]">
+                        <EnvArt id={e.id} />
+                      </span>
+                      <span className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/55 to-transparent" />
+                      <span className="absolute bottom-2 left-2.5 rounded-full bg-black/45 px-2.5 py-1 font-mono text-[9.5px] font-bold uppercase tracking-[0.12em] text-[#ffd98a] backdrop-blur-sm">
                         {hourLabel(e.hour)} · {e.tod}</span>
                     </span>
-                    <span className="font-display mt-2 block px-1 text-[16.5px] font-semibold leading-tight">{e.label}</span>
-                    <span className="mt-0.5 block px-1 text-[11.5px] leading-snug text-[var(--dim)]">{e.desc}</span>
-                    <span className="mt-1.5 block px-1 text-[11.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-4 group-hover:text-[var(--text)]">
+                    <span className="font-display mt-3 block px-3.5 text-[17.5px] font-semibold leading-tight">{e.label}</span>
+                    <span className="mt-1 block px-3.5 text-[11.5px] leading-snug text-[var(--dim)]">{e.desc}</span>
+                    <span className="mt-2 block px-3.5 text-[11.5px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] underline-offset-4 group-hover:text-[var(--coral)]">
                       Block this scene →</span>
                   </button>
                 ))}
               </div>
-              <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1.5" role="group" aria-label="Cinematic looks">
-                <span className="font-mono text-[10.5px] font-bold uppercase tracking-[0.14em] text-[var(--accent)]">Looks</span>
-                {CINE_LOOKS.map((look) => (
-                  <span key={look.id} className="inline-flex items-center gap-1.5 rounded-[3px] bg-[var(--surface)] px-2.5 py-1 text-[12px] font-semibold ring-1 ring-[var(--border)]">
-                    <span aria-hidden className="h-3 w-3 rounded-[2px] ring-1 ring-black/25" style={{ background: look.tint }} />
-                    {look.name}</span>
+              <div className="mt-8 flex flex-wrap items-end justify-between gap-3">
+                <h3 className="font-display text-[26px] font-semibold">Cinematic looks</h3>
+                <p className="text-[12.5px] text-[var(--dim)]">One click re-rigs the lights — apply them in the Looks panel, on any location.</p>
+              </div>
+              <div className="mt-4 grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-5" role="group" aria-label="Cinematic looks">
+                {CINE_LOOKS.map((look, li) => (
+                  <article key={look.id} className="card-lift group overflow-hidden rounded-[14px] bg-[#120a18] shadow-[0_12px_26px_rgba(30,10,40,0.28)]">
+                    <span aria-hidden className="relative block h-[74px] overflow-hidden"
+                      style={{ background: `linear-gradient(135deg, ${look.tint} 0%, ${["#22d3ee", "#ffb340", "#93c5fd", "#f59e0b", "#fde68a", "#ec4899", "#d97706", "#166534", "#fb7185", "#84cc16"][li]} 130%)` }}>
+                      <span className="absolute inset-x-0 top-0 h-[13px] bg-black" />
+                      <span className="absolute inset-x-0 bottom-0 h-[13px] bg-black" />
+                      <span className="absolute left-1/2 top-1/2 h-9 w-9 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/25 blur-[6px]" />
+                      <span className="absolute bottom-[16px] right-2 font-mono text-[8.5px] font-bold tracking-[0.14em] text-white/85">2.39:1</span>
+                    </span>
+                    <span className="block px-3.5 py-3">
+                      <span className="font-display block text-[16px] font-semibold leading-tight text-[#fff7e8]">{look.name}</span>
+                      <span className="mt-1 block text-[11px] leading-snug text-[#cbbd9d]">{look.desc}</span>
+                    </span>
+                  </article>
                 ))}
-                <span className="text-[12px] text-[var(--dim)]">— apply them in the Looks panel, on any location.</span>
               </div>
             </section>
 
             {/* How it works */}
             <section aria-label="How StudioSim works" className="mt-20">
               <p className="ss-kicker text-[var(--accent)]">How it works</p>
-              <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">
+              <h2 className="font-display mt-3 text-[36px] font-semibold leading-[1.08] sm:text-[46px]">
                 From idea to call sheet in three steps</h2>
               <ol className="mt-9 grid gap-4 lg:grid-cols-3">
                 {([["1", "Plan", "Pick an environment or template, set the room, and block actors, cameras and props on the floor plan.", "Browse templates", goTemplates],
                    ["2", "Light", "Rig motivated light with real fixtures, gels and looks. Check balance, frame and echo before anyone lifts a stand.", "Explore environments", () => goSection("environments-section")],
-                   ["3", "Shoot", "Export the shot list, storyboard, call sheet and budget — then share the set for client approval.", "Open the Studio", () => goPage("editor")]] as const).map(([n, title, desc, cta, go]) => (
-                  <li key={title} className="rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-6">
-                    <span aria-hidden className="font-display text-[40px] font-semibold leading-none text-[var(--accent)]">{n}</span>
+                   ["3", "Shoot", "Export the shot list, storyboard, call sheet and budget — then share the set for client approval.", "Open the Studio", () => goPage("editor")]] as const).map(([n, title, desc, cta, go], hi) => (
+                  <li key={title} className="card-lift overflow-hidden rounded-[18px] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[0_8px_22px_rgba(120,64,10,0.08)]">
+                    <span aria-hidden className={`font-display grid h-14 w-14 place-items-center rounded-full text-[26px] font-semibold text-white shadow-[0_12px_24px_rgba(60,24,60,0.28)] ${["bg-gradient-to-br from-[#14b8a6] to-[#0b5e52]", "bg-gradient-to-br from-[#ffb340] to-[#c2185b]", "bg-gradient-to-br from-[#8b5cf6] to-[#2a1450]"][hi]}`}>{n}</span>
                     <h3 className="font-display mt-3 text-[22px] font-semibold">{title}</h3>
                     <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--dim)]">{desc}</p>
                     <button type="button" onClick={go}
@@ -10027,7 +10277,7 @@ export function App() {
             {/* Roles */}
             <section id="roles-section" aria-label="Roles and access" className="mt-20 scroll-mt-24">
               <p className="ss-kicker text-[var(--accent)]">Roles</p>
-              <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">
+              <h2 className="font-display mt-3 text-[36px] font-semibold leading-[1.08] sm:text-[46px]">
                 The right access for everyone on set</h2>
               <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-[var(--dim)]">
                 Free for the class demo, with one-tap demo accounts for every role.
@@ -10042,11 +10292,12 @@ export function App() {
                   };
                   const isCurrent = session?.user.role === a.role;
                   return (
-                    <article key={a.role} className={`flex flex-col rounded-[6px] border bg-[var(--surface)] p-6 ${a.role === "owner" ? "border-2 border-[var(--ink)] shadow-[0_16px_36px_rgba(29,25,18,0.12)]" : "border-[var(--border)]"}`}>
+                    <article key={a.role} className={`card-lift flex flex-col overflow-hidden rounded-[20px] border bg-[var(--surface)] p-6 shadow-[0_12px_28px_rgba(60,24,60,0.12)] ${a.role === "owner" ? "border-2 border-[#e86a10]" : "border-[var(--border)]"}`}>
+                      <span aria-hidden className={`-mx-6 -mt-6 mb-5 block h-2 bg-gradient-to-r ${a.role === "owner" ? "from-[#ffb340] via-[#e86a10] to-[#c2185b]" : a.role === "reviewer" ? "from-[#2dd4bf] to-[#0e7c86]" : "from-[#8b5cf6] to-[#2a1450]"}`} />
                       <div className="flex items-center justify-between gap-3">
                         <h3 className="font-display text-[22px] font-semibold">{ROLE_LABEL[a.role]}</h3>
                         {a.role === "owner" && (
-                          <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-bold text-[var(--accent)]">Most used</span>)}
+                          <span className="rounded-full bg-gradient-to-r from-[#e86a10] to-[#c2185b] px-2.5 py-1 text-[11px] font-bold text-white">Most used</span>)}
                       </div>
                       <p className="mt-1.5 text-[13px] text-[var(--dim)]">{a.blurb}</p>
                       <p className="mt-5"><span className="font-display text-[30px] font-semibold">Free</span>
@@ -10054,13 +10305,13 @@ export function App() {
                       <ul className="mt-4 flex-1 space-y-2.5 text-[13.5px] font-medium">
                         {perks[a.role].map((t) => (
                           <li key={t} className="flex items-start gap-2.5">
-                            <span className="mt-0.5 shrink-0 text-[var(--accent)]"><IconMemo name="check" size={15} strokeWidth={2.2} /></span>{t}
+                            <span className={`mt-0.5 shrink-0 ${a.role === "owner" ? "text-[#e86a10]" : a.role === "reviewer" ? "text-[#0e7c86]" : "text-[#7c3aed]"}`}><IconMemo name="check" size={15} strokeWidth={2.4} /></span>{t}
                           </li>
                         ))}
                       </ul>
                       <button type="button" disabled={authBusy}
                         aria-label={isCurrent ? `Open Studio as ${ROLE_LABEL[a.role]}` : `Try the ${ROLE_LABEL[a.role]} demo — ${a.email}`}
-                        className={`${a.role === "owner" ? btnActive : "rounded-[3px] border border-[var(--ink)] px-5 py-2 text-[13px] font-bold hover:bg-[var(--surface2)]"} mt-6 w-full py-3 disabled:opacity-50`}
+                        className={`${a.role === "owner" ? btnActive : a.role === "reviewer" ? "rounded-[10px] border-2 border-[#0e7c86] px-5 py-2 text-[13px] font-bold text-[#0b5e52] hover:bg-[#0e7c86] hover:text-white" : "rounded-[10px] border-2 border-[#7c3aed] px-5 py-2 text-[13px] font-bold text-[#5b21b6] hover:bg-[#7c3aed] hover:text-white"} mt-6 w-full py-3 disabled:opacity-50`}
                         onClick={() => (isCurrent ? goPage("editor") : demoSignIn(a, "editor"))}>
                         {isCurrent ? "Open Studio" : `Try ${ROLE_LABEL[a.role]} demo`}
                       </button>
@@ -10179,7 +10430,7 @@ export function App() {
                   let parsed: Doc | null = null;
                   try { parsed = normalizeDoc(JSON.parse(sv.data) as Doc); } catch { parsed = null; }
                   return (
-                    <article key={sv.id} className="card-lift ss-fade-up border border-[var(--border-strong)] bg-[var(--surface)] p-2 pb-1 hover:border-[var(--ink)]"
+                    <article key={sv.id} className="card-lift ss-fade-up overflow-hidden rounded-[16px] border border-[var(--border-strong)] bg-[var(--surface)] pb-1 shadow-[0_10px_24px_rgba(60,24,60,0.12)] hover:border-[var(--accent-bright)]"
                       style={{ animationDelay: `${Math.min(i, 6) * 60}ms` }}>
                       <button type="button" aria-label={`Open saved set ${sv.name}`}
                         className="block w-full text-left"
@@ -10252,14 +10503,14 @@ export function App() {
 
             <section id="templates-section" aria-label="Templates" className="mt-20 scroll-mt-24">
               <p className="ss-kicker text-[var(--accent)]">Templates</p>
-              <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">Start from a template</h2>
+              <h2 className="font-display mt-3 text-[36px] font-semibold leading-[1.08] sm:text-[46px]">Start from a template</h2>
               <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-[var(--dim)]">
                 Ready-blocked sets for dialogue, podcast, portrait, product and every cinematic
                 environment — open one and make it yours.</p>
               <div className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
                 {TEMPLATE_PREVIEWS.map((t, i) => (
                   <button key={t.name} type="button" aria-label={`Start from template ${t.name}`}
-                    className="card-lift ss-fade-up group border border-[var(--border-strong)] bg-[var(--surface)] p-2 text-left hover:border-[var(--ink)]"
+                    className="card-lift ss-fade-up group overflow-hidden rounded-[16px] border border-[var(--border-strong)] bg-[var(--surface)] text-left shadow-[0_10px_24px_rgba(60,24,60,0.12)] hover:border-[var(--accent-bright)]"
                     style={{ animationDelay: `${Math.min(i, 8) * 50}ms` }}
                     onClick={() => { loadDoc(templateDoc(t.name), null); flash(`${t.name} loaded — drag anything to make it yours.`); }}>
                     <span className="ss-filmstrip block" aria-hidden />
@@ -10279,7 +10530,7 @@ export function App() {
               </div>
             </section>
 
-            <section aria-label="Next Level — Future Scope demo" className="relative mt-16 border border-[var(--ink)] bg-[#171310] text-[#fff7e8] shadow-[8px_8px_0_rgba(29,25,18,0.16)]">
+            <section aria-label="Next Level — Future Scope demo" className="ss-night-band relative mt-16 overflow-hidden rounded-[24px] text-[#fff7e8] shadow-[0_26px_60px_rgba(60,24,60,0.35)]">
               <div className="px-6 py-8 sm:px-9">
                 <div className="flex flex-wrap items-end gap-x-10 gap-y-5">
                   <div className="min-w-0 flex-1">
@@ -10358,7 +10609,7 @@ export function App() {
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div>
                   <p className="ss-kicker text-[var(--accent)]">FAQ</p>
-                  <h2 className="font-display mt-3 text-[34px] font-semibold leading-tight sm:text-[40px]">
+                  <h2 className="font-display mt-3 text-[36px] font-semibold leading-[1.08] sm:text-[46px]">
                     Questions, answered</h2>
                 </div>
                 <button type="button" className="text-[14px] font-bold text-[var(--accent)] underline decoration-[var(--accent-bright)] decoration-2 underline-offset-[6px] hover:text-[var(--text)]"
@@ -10387,13 +10638,13 @@ export function App() {
             </section>
 
             {/* Final CTA */}
-            <section aria-label="Get started with StudioSim" className="mt-20 rounded-[8px] bg-[#171310] px-6 py-12 text-center text-[#f3efe3] sm:px-12">
+            <section aria-label="Get started with StudioSim" className="ss-night-band relative mt-20 overflow-hidden rounded-[28px] px-6 py-14 text-center text-[#f3efe3] shadow-[0_30px_70px_rgba(60,24,60,0.38)] sm:px-12">
               <p className="flex items-center justify-center gap-2.5">
                 <LogoMark size={34} />
                 <span className="font-display text-[22px] font-semibold text-[#fff7e8]">StudioSim</span>
               </p>
-              <h2 className="font-display mx-auto mt-6 max-w-2xl text-[36px] font-medium leading-[1.08] text-[#fff7e8] sm:text-[46px]">
-                Your next scene, planned before you roll.
+              <h2 className="font-display relative z-10 mx-auto mt-6 max-w-2xl text-[38px] font-semibold leading-[1.08] text-[#fff7e8] sm:text-[52px]">
+                Your next scene, planned before you <em className="ss-grad-text">roll.</em>
               </h2>
               <p className="mx-auto mt-4 max-w-xl text-[15px] leading-relaxed text-[#d8cbae]">
                 Start free with a demo account, block your first scene in minutes, and
@@ -10401,15 +10652,15 @@ export function App() {
               </p>
               <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
                 {session ? (
-                  <button type="button" className="rounded-[3px] border border-[#f5b95e] bg-[#96450a] px-7 py-3.5 text-[15px] font-bold text-[#fff8ec] hover:bg-[#7e3a08]"
+                  <button type="button" className="relative z-10 rounded-[10px] bg-gradient-to-r from-[#e86a10] to-[#c2185b] px-7 py-3.5 text-[15px] font-bold text-[#fff8ec] shadow-[0_12px_28px_rgba(232,106,16,0.45)] hover:brightness-110"
                     onClick={() => goPage("editor")}>Open Studio</button>
                 ) : (
                   <button type="button" aria-label="Start planning free — create your StudioSim account"
-                    className="rounded-[3px] border border-[#f5b95e] bg-[#96450a] px-7 py-3.5 text-[15px] font-bold text-[#fff8ec] hover:bg-[#7e3a08]"
+                    className="relative z-10 rounded-[10px] bg-gradient-to-r from-[#e86a10] to-[#c2185b] px-7 py-3.5 text-[15px] font-bold text-[#fff8ec] shadow-[0_12px_28px_rgba(232,106,16,0.45)] hover:brightness-110"
                     onClick={() => goLogin("editor", "register")}>Start planning — it&apos;s free</button>
                 )}
                 <button type="button" aria-label="Watch the demo — Present to Class presentation"
-                  className="flex items-center gap-2 rounded-[3px] border border-[#f3efe3]/50 px-6 py-3.5 text-[14.5px] font-bold text-[#fff7e8] hover:border-[#f5b95e] hover:text-[#f5b95e]"
+                  className="ss-glass relative z-10 flex items-center gap-2 rounded-[10px] px-6 py-3.5 text-[14.5px] font-bold text-[#fff7e8]"
                   onClick={openPresentation}>
                   <IconMemo name="present" size={17} /> Watch demo</button>
               </div>
@@ -10421,7 +10672,7 @@ export function App() {
         </div>)}
       </>) : (<>
       {/* header — logo lockup, scene name, autosave pill, primary actions */}
-      <header className="relative z-30 flex min-h-[58px] items-center gap-1.5 border-b-2 border-[var(--ink)] bg-[var(--surface)] px-2.5 pt-safe sm:gap-2.5 sm:px-3 lg:px-4">
+      <header className="ss-editor-head relative z-30 flex min-h-[58px] items-center gap-1.5 px-2.5 pt-safe shadow-[0_8px_22px_rgba(120,64,10,0.12)] sm:gap-2.5 sm:px-3 lg:px-4">
         <div className="flex items-center gap-2.5">
           <LogoMark size={37} />
           <span className="leading-none">
@@ -10457,7 +10708,7 @@ export function App() {
           </span>
           {sessionChip}
           <button type="button" aria-label="Present to class — cinematic presentation mode"
-            className="flex items-center gap-1.5 rounded-[3px] border border-[var(--ink)] bg-[#171310] px-4 py-2 text-[13px] font-bold text-[#f5b95e] hover:bg-[var(--accent)] hover:text-[#fff8ec]"
+            className="flex items-center gap-1.5 rounded-[10px] bg-gradient-to-r from-[#2c1a33] to-[#571f3d] px-4 py-2 text-[13px] font-bold text-[#ffd98a] shadow-[0_8px_20px_rgba(60,24,60,0.35)] hover:brightness-125"
             title="Presentation mode for the class projector (Future Scope demo)"
             onClick={openPresentation}><IconMemo name="present" size={15} /><span className="hidden sm:inline">Present</span></button>
           <button type="button" className="hidden items-center gap-1.5 rounded-[3px] border border-[var(--ink)] px-4 py-2 text-[13px] font-bold text-[var(--text)] hover:bg-[var(--surface2)] sm:flex"
@@ -10571,7 +10822,7 @@ export function App() {
             ["callsheet", "clipboard", "Call sheet", "Call sheet", "Crew, schedule and call sheet PDF"]] as const).map(([m, icon, label, aria, tip]) => (
             <button key={m} type="button" aria-label={aria} title={tip} aria-current={modal === m || undefined}
               className={`relative flex w-full flex-col items-center gap-1 rounded-[4px] px-1 py-2.5 transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${modal === m
-                ? "bg-[var(--accent-soft)] text-[var(--accent)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent-bright)_35%,transparent)]"
+                ? "bg-gradient-to-b from-[#fbe3ba] to-[#f9d7e8] text-[#9d3d08] shadow-[inset_0_0_0_1px_rgba(232,106,16,0.45)]"
                 : "text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"}`}
               onClick={() => setModal(m)}>
               {modal === m && <span aria-hidden className="absolute left-0 top-1/2 h-6 w-[3px] -translate-y-1/2 rounded-[3px] bg-[var(--accent-bright)]" />}
@@ -10631,7 +10882,7 @@ export function App() {
                 <button key={t} type="button" role="tab" aria-selected={leftTab === t}
                   aria-label={`${label} panel`}
                   className={`flex-1 rounded-[3px] px-2 py-2 text-[13px] font-bold transition-colors ${leftTab === t
-                    ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                    ? "bg-gradient-to-r from-[#2c1a33] to-[#571f3d] text-[#ffd98a] shadow-[0_4px_12px_rgba(60,24,60,0.35)]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
                   onClick={() => setLeftTab(t)}>{label}</button>
               ))}
             </div>
@@ -10662,7 +10913,7 @@ export function App() {
                   return (
                     <button key={cat.cat} type="button" aria-pressed={active}
                       className={`flex items-center gap-1.5 rounded-[3px] px-3 py-1.5 text-[12px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${active
-                        ? "bg-[#2c2618] text-[#fff7e8]"
+                        ? "bg-gradient-to-r from-[#2c1a33] to-[#571f3d] text-[#ffd98a] shadow-[0_4px_12px_rgba(60,24,60,0.35)]"
                         : "bg-[var(--surface2)] text-[var(--dim)] ring-1 ring-[var(--border)] hover:text-[var(--text)] hover:ring-[var(--border-strong)]"}`}
                       onClick={() => setActiveCat(cat.cat)}>
                       <span aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: KIND_COLOR[kind] }} />
@@ -10809,10 +11060,12 @@ export function App() {
               <button key={e.id} type="button" disabled={!canEdit} aria-pressed={curEnv.id === e.id}
                 aria-label={`Set location to ${e.label}`}
                 title={`${e.label} — ${e.desc}`}
-                className={`shrink-0 rounded-[3px] px-2.5 py-1.5 text-[12px] font-bold ring-1 transition-colors disabled:opacity-45 ${curEnv.id === e.id
-                  ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
-                  : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)]"}`}
-                onClick={() => applyEnvironment(e)}>{e.short}</button>
+                className={`flex shrink-0 items-center gap-2 rounded-full py-1 pl-1 pr-3 text-[12px] font-bold ring-1 transition-all disabled:opacity-45 ${curEnv.id === e.id
+                  ? "bg-gradient-to-r from-[#2c1a33] to-[#571f3d] text-[#ffd98a] shadow-[0_6px_16px_rgba(60,24,60,0.35)] ring-transparent"
+                  : "bg-[var(--surface)] text-[var(--dim)] ring-[var(--border)] hover:text-[var(--text)] hover:ring-[var(--accent-bright)]"}`}
+                onClick={() => applyEnvironment(e)}>
+                <span aria-hidden className="block h-6 w-9 shrink-0 overflow-hidden rounded-full ring-1 ring-black/20"><EnvArt id={e.id} /></span>
+                {e.short}</button>
             ))}
           </div>
           <span className="order-2 ml-auto hidden min-w-0 truncate text-[11.5px] font-medium text-[var(--dim)] xl:block">{curEnv.motivated}</span>
@@ -10821,7 +11074,7 @@ export function App() {
               <button key={v} type="button" role="tab" aria-selected={viewport === v}
                 aria-label={`${label} viewport`}
                 className={`rounded-[3px] px-3 py-1.5 text-[12.5px] font-bold transition-colors sm:px-4 ${viewport === v
-                  ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                  ? "bg-gradient-to-r from-[#2c1a33] to-[#571f3d] text-[#ffd98a] shadow-[0_4px_12px_rgba(60,24,60,0.35)]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
                 onClick={() => setViewport(v)}>{label}</button>
             ))}
           </div>
@@ -11033,7 +11286,7 @@ export function App() {
                 ["road", "║", "Road", "Drag on the plan to lay a road"], ["pan", "✥", "Pan", "Drag to pan the plan (H)"]] as [Tool, string, string, string][]).map(([t, icon, label, tip]) => (
                 <button key={t} type="button" aria-pressed={tool === t} aria-label={`${label} tool`} title={tip}
                   className={`rounded-[3px] px-1.5 py-1.5 text-[11.5px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out sm:px-3.5 sm:text-[12.5px] ${tool === t
-                    ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"}`}
+                    ? "bg-gradient-to-r from-[#2c1a33] to-[#571f3d] text-[#ffd98a] shadow-[0_4px_12px_rgba(60,24,60,0.35)]" : "text-[var(--dim)] hover:bg-[var(--surface2)] hover:text-[var(--text)]"}`}
                   onClick={() => setTool(t)}><span aria-hidden className="mr-1">{icon}</span>{label}</button>
               ))}
               <span className="mx-1 h-4 w-px bg-[var(--border)]" aria-hidden />
@@ -11398,7 +11651,7 @@ export function App() {
                 <button key={t} type="button" role="tab" aria-selected={rightTab === t}
                   aria-label={t === "shots" ? `Shot List ${shots.length}` : label}
                   className={`flex-1 rounded-[3px] px-2 py-2 text-[12.5px] font-bold transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out ${rightTab === t
-                    ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                    ? "bg-gradient-to-r from-[#2c1a33] to-[#571f3d] text-[#ffd98a] shadow-[0_4px_12px_rgba(60,24,60,0.35)]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
                   onClick={() => setRightTab(t)}>{label}</button>
               ))}
             </div>
@@ -11636,7 +11889,7 @@ export function App() {
                           <button key={v} type="button" aria-pressed={mode === v} disabled={!canEdit}
                             aria-label={`${l} mode for ${selected.label}`}
                             className={`flex-1 rounded-[3px] px-2 py-1.5 text-[12.5px] font-bold disabled:opacity-45 ${mode === v
-                              ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                              ? "bg-gradient-to-r from-[#2c1a33] to-[#571f3d] text-[#ffd98a] shadow-[0_4px_12px_rgba(60,24,60,0.35)]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
                             onClick={() => updateItem(selected.id, v === "flash"
                               ? { lightMode: "flash", flashStops: selected.intensity > 0
                                   ? Math.min(8, Math.round(-Math.log2(selected.intensity / 100) * 3) / 3) : 8 }
@@ -11941,7 +12194,7 @@ export function App() {
                         {EXPRESSIONS.map(([v, l]) => (
                           <button key={v} type="button" aria-pressed={look.expression === v}
                             className={`flex-1 rounded-[3px] px-2 py-1.5 text-[12.5px] font-bold ${look.expression === v
-                              ? "bg-[#2c2618] text-[#fff7e8]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+                              ? "bg-gradient-to-r from-[#2c1a33] to-[#571f3d] text-[#ffd98a] shadow-[0_4px_12px_rgba(60,24,60,0.35)]" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
                             onClick={() => updateItem(selected.id, { expression: v })}>{l}</button>
                         ))}
                       </div>
@@ -12088,12 +12341,15 @@ export function App() {
                       {ENVIRONMENTS.map((e) => (
                         <button key={e.id} type="button" disabled={!canEdit} aria-pressed={curEnv.id === e.id}
                           aria-label={`Switch environment to ${e.label}`}
-                          className={`rounded-[3px] px-2.5 py-2 text-left ring-1 transition-colors disabled:opacity-45 ${curEnv.id === e.id
-                            ? "bg-[#2c2618] text-[#fff7e8] ring-transparent"
-                            : "bg-[var(--surface2)] text-[var(--text)] ring-[var(--border)] hover:ring-[var(--border-strong)]"}`}
+                          className={`overflow-hidden rounded-[10px] text-left ring-1 transition-all disabled:opacity-45 ${curEnv.id === e.id
+                            ? "bg-gradient-to-br from-[#2c1a33] to-[#571f3d] text-[#fff7e8] shadow-[0_8px_18px_rgba(60,24,60,0.35)] ring-2 ring-[#ffb340]"
+                            : "bg-[var(--surface2)] text-[var(--text)] ring-[var(--border)] hover:ring-[var(--accent-bright)]"}`}
                           onClick={() => applyEnvironment(e)}>
-                          <span className="block text-[12.5px] font-bold leading-tight">{e.label}</span>
-                          <span className={`mt-0.5 block text-[11px] leading-snug ${curEnv.id === e.id ? "text-[#e8dcc2]" : "text-[var(--dim)]"}`}>{e.desc}</span>
+                          <span aria-hidden className="block h-11 overflow-hidden"><EnvArt id={e.id} /></span>
+                          <span className="block px-2.5 pb-2 pt-1.5">
+                            <span className="block text-[12.5px] font-bold leading-tight">{e.label}</span>
+                            <span className={`mt-0.5 block text-[11px] leading-snug ${curEnv.id === e.id ? "text-[#e8dcc2]" : "text-[var(--dim)]"}`}>{e.desc}</span>
+                          </span>
                         </button>
                       ))}
                     </div>
