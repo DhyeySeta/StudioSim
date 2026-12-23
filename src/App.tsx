@@ -2407,6 +2407,9 @@ const SHORTCUTS: [string, string][] = [
   ["+ / − / 0", "Zoom in / out / fit plan"],
   ["[ / ]", "Show / hide side panels"],
   ["G", "Toggle snap + alignment guides"],
+  ["3D: drag / right-drag / wheel", "Rotate / pan / zoom the 3D view (double-click object = focus)"],
+  ["3D: F / Home / 1–6", "Focus selected / reset view / Perspective·Front·Back·Left·Right·Top"],
+  ["3D: W / E / S", "Move / turn / scale gizmo (drag the selected object to move it)"],
   ["Esc", "Deselect, close dialog or search"],
   ["Presentation: ← → Space", "Previous / next slide"],
   ["Presentation: N / F", "Speaker notes / fullscreen"],
@@ -12164,12 +12167,21 @@ export function App() {
                 aperture={vfCam?.aperture ?? 2.8}
                 focusTarget={subject ? [subject.x, effHeight(subject) * 0.72, subject.y] : null}
                 selectedId={selectedId}
+                canEdit={canEdit}
+                snap={snap}
+                onToggleSnap={() => setSnap((v) => !v)}
+                onUndo={undo} onRedo={redo}
+                canUndo={past.length > 0} canRedo={future.length > 0}
+                onDeselect={() => setSelectedId(null)}
                 onSelect={(id) => {
                   setSelectedId(id);
                   const it = items.find((i) => i.id === id);
                   if (it?.kind === "camera") setVfCamId(id);
                 }}
-                onMoveStart={(id) => pushHistory(`Move ${items.find((i) => i.id === id)?.label ?? "item"} in 3D`)}
+                onMoveStart={(id, label) => pushHistory(label ?? `Move ${items.find((i) => i.id === id)?.label ?? "item"} in 3D`)}
+                onRotateItem={(id, rot) => updateItem(id, { rot })}
+                onScaleItem={(id, w, h, height) =>
+                  updateItem(id, height != null ? { w, h, height } : { w, h })}
                 onMoveItem={(id, x, y, height) => {
                   const base = items.find((i) => i.id === id);
                   const rendered = renderedItems.find((i) => i.id === id);
@@ -12189,8 +12201,8 @@ export function App() {
                   {lookById(scene.lookId) ? ` · ${lookById(scene.lookId)!.name} look` : ""}</span>
                 <span className="text-[var(--dim)]">
                   {selected
-                    ? `${selected.label} selected — drag the X / Y / Z gizmo arrows to move it, dashed lines show aim to ${subject ? subject.label : "the actor"}.`
-                    : "Click any object to select it — the gizmo, aim lines and inspector follow."}
+                    ? `${selected.label} selected — drag it or the gizmo to move, W/E/S switch move/turn/scale, F focuses it, orbit pivots on it.`
+                    : "Click any object to select it — drag to orbit, right-drag to pan, scroll to zoom, double-click an object to focus it."}
                 </span>
                 <span className="ml-auto font-mono text-[11px] font-semibold text-[var(--accent)]">
                   Real-time WebGL · Three.js lights + GSAP moves · Future Scope demo
@@ -14690,7 +14702,7 @@ export function App() {
                     <li><strong className="text-[var(--text)]">Exposure:</strong> EV = log₂(lux ÷ 2.5) at ISO 100. Continuous exposure moves with shutter; flash (1/1–1/256, each step −1 stop) does not, below 1/200 sync — flash is set by aperture, ISO, power and distance. Key:fill is the face split in ratio and stops.</li>
                     <li><strong className="text-[var(--text)]">Shadows:</strong> each strong light casts its own — direction and length from light height/position, softness from source size, darkness from its lux share over the ambient floor.</li>
                     <li><strong className="text-[var(--text)]">Limits:</strong> fixture lux@1m is published data; modifier losses, gel transmission, albedo, sun share through shade/windows and atmosphere density are labelled estimates. This is a gaffer's estimate for planning, not a spectral renderer — always meter on set.</li>
-                    <li><strong className="text-[var(--text)]">3D set:</strong> the 3D viewport is a real-time WebGL scene (Three.js via React Three Fiber 9) — every fixture is a real spotlight with decay = 2, beam angle, modifier penumbra and Kelvin/gel colour from this same engine, plus sun, contact shadows and fog. The fixtures themselves are real GLB studio-gear models (softbox, Fresnel with barn doors that open with the beam, LED panel, ring light, reflector, C-stand with flag, boom mic, dolly, jib, gimbal, teleprompter, clapperboard) by vinish.dev under CC BY 4.0, bundled with StudioSim and recoloured/rescaled so diffuser glow, head tilt and stand height follow the editor and the physics; umbrella, snoot, tube and diffusion keep detailed procedural models, which also act as fallback if a model file fails to load. The studio stage adds a seamless cyclorama, paper roll, apple boxes, negative-fill flags, diffusion frame and overhead rail. Camera moves (dolly, pan, orbit, tracking, crane, handheld) play as GSAP timelines easing the shared clock, so Plan, Frame and 3D stay in sync; scrub or pause them in the 3D transport bar. Cast are rigged people by vinish.dev (CC BY 4.0) — Man, Woman, Couple and Group (×4) in the Library, with Idle breathing, Walk and Run clips; seated and talking/pair poses are procedural bone moves (the pack has no sit/talk clip), and skin, hair and outfit colours tint the models. Reflections come from Poly Haven CC0 HDRIs (studio indoors, sunset outdoors, intensity follows time of day) and floors, walls and sofa fabric use Poly Haven CC0 PBR textures (wood, concrete, plaster, cotton). @react-three/postprocessing adds bloom on glowing diffusers/LEDs/neon and a vignette (Balanced/High) plus depth of field on High, focused on the actor with range from the preview camera's aperture; Fast quality turns all post passes off. Soft contact shadows are gradient blobs under actors and gear. Honest library note: Three.js, React Three Fiber 9, GSAP, @gsap/react and @react-three/postprocessing are integrated; @react-three/drei could not be installed on this platform (its dependency tree conflicts with the pinned three/@types/three versions), so orbit/transform controls use Three.js first-party addons and contact shadows are blob catchers instead — same behaviour, not Drei. Future sources (Sketchfab, CGTrader, TurboSquid, Renderpeople, ActorCore, Mixamo, Ready Player Me) need a per-asset licence check before anything from them is bundled — nothing from those sites is in StudioSim today.</li>
+                    <li><strong className="text-[var(--text)]">3D set:</strong> the 3D viewport is a real-time WebGL scene (Three.js via React Three Fiber 9) — every fixture is a real spotlight with decay = 2, beam angle, modifier penumbra and Kelvin/gel colour from this same engine, plus sun, contact shadows and fog. The fixtures themselves are real GLB studio-gear models (softbox, Fresnel with barn doors that open with the beam, LED panel, ring light, reflector, C-stand with flag, boom mic, dolly, jib, gimbal, teleprompter, clapperboard) by vinish.dev under CC BY 4.0, bundled with StudioSim and recoloured/rescaled so diffuser glow, head tilt and stand height follow the editor and the physics; umbrella, snoot, tube and diffusion keep detailed procedural models, which also act as fallback if a model file fails to load. The studio stage adds a seamless cyclorama, paper roll, apple boxes, negative-fill flags, diffusion frame and overhead rail. Camera moves (dolly, pan, orbit, tracking, crane, handheld) play as GSAP timelines easing the shared clock, so Plan, Frame and 3D stay in sync; scrub or pause them in the 3D transport bar. Cast are rigged people by vinish.dev (CC BY 4.0) — Man, Woman, Couple and Group (×4) in the Library, with Idle breathing, Walk and Run clips; seated and talking/pair poses are procedural bone moves (the pack has no sit/talk clip), and skin, hair and outfit colours tint the models. Reflections come from Poly Haven CC0 HDRIs (studio indoors, sunset outdoors, intensity follows time of day) and floors, walls and sofa fabric use Poly Haven CC0 PBR textures (wood, concrete, plaster, cotton). @react-three/postprocessing adds bloom on glowing diffusers/LEDs/neon and a vignette (Balanced/High) plus depth of field on High, focused on the actor with range from the preview camera's aperture; Fast quality turns all post passes off. Soft contact shadows are gradient blobs under actors and gear. Honest library note: Three.js, React Three Fiber 9, GSAP, @gsap/react and @react-three/postprocessing are integrated; @react-three/drei could not be installed on this platform (its dependency tree conflicts with the pinned three/@types/three versions), so orbit/transform controls use Three.js first-party addons (damped rotate/pan/zoom-to-cursor, touch pinch/pan, move/turn/scale gizmo with 0.25 m/15° snap, eased fly-to focus/reset/view presets, orbit pivot follows the selection) and contact shadows are blob catchers instead — same behaviour, not Drei. Future sources (Sketchfab, CGTrader, TurboSquid, Renderpeople, ActorCore, Mixamo, Ready Player Me) need a per-asset licence check before anything from them is bundled — nothing from those sites is in StudioSim today.</li>
                     <li><strong className="text-[var(--text)]">About @parity/light.js:</strong> that GitHub library is an Ethereum <em>light-client</em> library ("light" = lightweight blockchain client), not optics, so it is not used here — the physics above is implemented directly in StudioSim.</li>
                   </ul>
                 </div>

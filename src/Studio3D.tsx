@@ -11,7 +11,13 @@
    TransformControls): @react-three/drei could not be installed on this
    platform (its dependency tree conflicts with the pinned three /
    @types/three versions — tried drei 10.0–10.7.9), so the equivalent
-   first-party controls are wrapped here instead. Camera moves are GSAP
+   first-party controls are wrapped here instead, tuned to pro-3D
+   grammar: left-drag rotate, right/middle-drag pan, wheel zoom to
+   cursor, double-click focus, one-finger rotate + two-finger
+   pinch/pan, damped throughout, eased fly-to for focus / reset / view
+   presets, orbit pivot follows the selection, and a move/turn/scale
+   gizmo with optional snap (0.25 m / 15°) writing back into the same
+   doc model (and undo history) as the Plan. Camera moves are GSAP
    timelines (@gsap/react lifecycle) easing the shared playback clock,
    so Plan, Frame and this viewport stay in sync.
    Fixtures are real GLB studio-gear models (vinish.dev, CC BY 4.0,
@@ -94,13 +100,50 @@ export interface Scene3D {
   sunElevationDeg: number; ambientLux: number;
 }
 export type MoveKind = "dolly" | "pan" | "orbit" | "walk" | "tracking" | "handheld" | "crane";
+/** Left-drag / one-finger navigation mode (right-drag always pans). */
+export type NavMode = "rotate" | "pan" | "zoom";
+/** Transform gizmo mode: W move · E turn · S scale. */
+export type GizmoMode = "translate" | "rotate" | "scale";
+export type ViewPreset = "perspective" | "front" | "back" | "left" | "right" | "top";
+const VIEW_PRESETS: { id: ViewPreset; label: string; key: string }[] = [
+  { id: "perspective", label: "Perspective", key: "1" },
+  { id: "front", label: "Front", key: "2" },
+  { id: "back", label: "Back", key: "3" },
+  { id: "left", label: "Left", key: "4" },
+  { id: "right", label: "Right", key: "5" },
+  { id: "top", label: "Top", key: "6" },
+];
+/** Imperative viewport camera API, registered from inside the Canvas
+    so the DOM toolbar / keyboard can fly the camera without any
+    React re-render on orbit. */
+interface ViewportApi {
+  focusSelected: () => void;
+  focusItem: (id: string) => void;
+  resetView: () => void;
+  preset: (v: ViewPreset) => void;
+  zoomBy: (factor: number) => void;
+  panBy: (dx: number, dy: number) => void;
+  /** Timestamp of the last gizmo / direct-drag end (deselect guard). */
+  lastTransformAt: number;
+}
 export interface Studio3DProps {
   items: Item3D[]; scene: Scene3D;
   lightFx: Record<string, LightFx3D>;
   selectedId?: string | null;
   onSelect?: (id: string) => void;
+  onDeselect?: () => void;
   onMoveItem?: (id: string, x: number, y: number, height?: number) => void;
-  onMoveStart?: (id: string) => void;
+  /** History push at transform start; label names the undo step. */
+  onMoveStart?: (id: string, label?: string) => void;
+  onRotateItem?: (id: string, rotDeg: number) => void;
+  onScaleItem?: (id: string, w: number, h: number, height?: number) => void;
+  /** False for Reviewers: navigation stays, gizmo/drag editing hides. */
+  canEdit?: boolean;
+  /** Shared snap-to-grid state (same toggle as the Plan, key G). */
+  snap?: boolean;
+  onToggleSnap?: () => void;
+  onUndo?: () => void; onRedo?: () => void;
+  canUndo?: boolean; canRedo?: boolean;
   onShotSize?: (code: string, ratio: number, focal: number, height: number) => void;
   movingIds?: ReadonlySet<string>;
   playing: boolean; time: number; length: number; loop: boolean;
@@ -133,32 +176,106 @@ const fwdOf = (rotDeg: number) => ({
 });
 
 /* ---------------- controls (Three addons, Drei-equivalent) ---------------- */
-const Controls = memo(function Controls({ autoRotate, targetY }: { autoRotate: boolean; targetY: number }) {
+/** Snap step: 0.25 m in the plan's feet, 15° for turns. */
+const SNAP_FT = 0.8202;
+const SNAP_RAD = 15 * Math.PI / 180;
+const clampN = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/* Damped orbit/pan/zoom. Left-drag (or one finger) follows the toolbar
+   nav mode; right- and middle-drag always pan; wheel zooms to the
+   cursor; two fingers pinch-zoom + pan. Distance and target are
+   clamped so the camera can never get lost under the floor or a mile
+   from the set. Orbiting touches only refs — no React re-renders. */
+const Controls = memo(function Controls({ autoRotate, navMode, roomL, roomW, roomH, orbitRef, onUserStart }: {
+  autoRotate: boolean; navMode: NavMode;
+  roomL: number; roomW: number; roomH: number;
+  orbitRef: { current: OrbitControlsImpl | null };
+  onUserStart: () => void;
+}) {
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
   const controls = useMemo(() => new OrbitControlsImpl(camera, gl.domElement), [camera, gl]);
+  const startRef = useRef(onUserStart);
+  startRef.current = onUserStart;
   useEffect(() => {
     controls.enableDamping = true;
-    controls.dampingFactor = 0.1;
-    controls.rotateSpeed = 0.9;
-    controls.maxPolarAngle = Math.PI * 0.495;
-    controls.minDistance = 6;
-    controls.maxDistance = 90;
-    controls.target.set(0, targetY, 0);
+    controls.dampingFactor = 0.08; /* long, smooth glide, no jitter */
+    controls.rotateSpeed = 0.85;
+    controls.panSpeed = 0.9;
+    controls.zoomSpeed = 0.9;
+    controls.screenSpacePanning = true;
+    controls.zoomToCursor = true;
+    controls.minPolarAngle = 0;
+    controls.maxPolarAngle = Math.PI * 0.495; /* never under the floor */
+    controls.minDistance = 3.5;
+    controls.target.set(0, 2.6, 0);
     controls.update();
-    return () => controls.dispose();
-  }, [controls, targetY]);
+    orbitRef.current = controls;
+    const onStart = () => startRef.current();
+    controls.addEventListener("start", onStart);
+    /* Touch must drive the viewport, never scroll the page. */
+    gl.domElement.style.touchAction = "none";
+    return () => {
+      controls.removeEventListener("start", onStart);
+      if (orbitRef.current === controls) orbitRef.current = null;
+      controls.dispose();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controls, gl]);
+  useEffect(() => {
+    controls.maxDistance = clampN(Math.max(roomL, roomW) * 2.4, 70, 150);
+  }, [controls, roomL, roomW]);
+  useEffect(() => {
+    controls.mouseButtons = {
+      LEFT: navMode === "pan" ? THREE.MOUSE.PAN
+        : navMode === "zoom" ? THREE.MOUSE.DOLLY : THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.PAN,
+    };
+    controls.touches = {
+      ONE: navMode === "pan" ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
+    gl.domElement.style.cursor =
+      navMode === "pan" ? "move" : navMode === "zoom" ? "zoom-in" : "grab";
+  }, [controls, gl, navMode]);
   useEffect(() => { controls.autoRotate = autoRotate; controls.autoRotateSpeed = 0.9; }, [controls, autoRotate]);
-  useFrame(() => controls.update());
+  const bounds = useMemo(() => ({
+    x: roomL / 2 + 22, z: roomW / 2 + 22, yMax: roomH + 16,
+  }), [roomL, roomW, roomH]);
+  useFrame(() => {
+    controls.update();
+    /* Keep the pivot near the set: shift camera with the target so
+       clamping never changes the view direction or distance. */
+    const t = controls.target;
+    const cx = clampN(t.x, -bounds.x, bounds.x);
+    const cy = clampN(t.y, 0.2, bounds.yMax);
+    const cz = clampN(t.z, -bounds.z, bounds.z);
+    if (cx !== t.x || cy !== t.y || cz !== t.z) {
+      camera.position.x += cx - t.x;
+      camera.position.y += cy - t.y;
+      camera.position.z += cz - t.z;
+      t.set(cx, cy, cz);
+    }
+  });
   return <primitive object={controls} />;
 });
 
-/* Transform gizmo for the selected object: drag X/Z on the floor, Y for
-   height. Writes back into the same doc model the Plan edits. */
-function Gizmo({ object, onDragStart, onDrag, onDragEnd }: {
+export interface GizmoState {
+  pos: THREE.Vector3; rotY: number; scale: THREE.Vector3;
+}
+/* Transform gizmo for the selected object — move (X/Z floor, Y height
+   where the item has one), turn (yaw ring), scale (footprint + height).
+   Orbit is disabled while dragging so the two never fight, pointer
+   storms coalesce into one doc update per frame, and snap quantizes
+   to 0.25 m / 15° when on. Writes back into the same doc model the
+   Plan edits, so Plan, Frame, physics and undo history all follow. */
+function Gizmo({ object, mode, snap, showY, orbitRef, onDragStart, onDrag, onDragEnd }: {
   object: THREE.Object3D | null;
+  mode: GizmoMode; snap: boolean; showY: boolean;
+  orbitRef: { current: OrbitControlsImpl | null };
   onDragStart: () => void;
-  onDrag: (pos: THREE.Vector3) => void;
+  onDrag: (state: GizmoState) => void;
   onDragEnd: () => void;
 }) {
   const camera = useThree((s) => s.camera);
@@ -171,21 +288,25 @@ function Gizmo({ object, onDragStart, onDrag, onDragEnd }: {
   useEffect(() => {
     const helper = controls.getHelper();
     scene.add(helper);
-    /* Coalesce pointermove storms into one doc update per frame —
-       each onDrag re-renders the editor, so unbatched moves jank. */
+    controls.size = 0.9;
     let raf = 0;
-    let pending: THREE.Vector3 | null = null;
+    let pending: GizmoState | null = null;
     const flush = () => {
       raf = 0;
       if (pending) { const p = pending; pending = null; cbRef.current.onDrag(p); }
     };
     const onDragging = (e: { value: unknown }) => {
+      if (orbitRef.current) orbitRef.current.enabled = !e.value;
       if (e.value) cbRef.current.onDragStart();
       else { if (raf) cancelAnimationFrame(raf); flush(); cbRef.current.onDragEnd(); }
     };
     const onObject = () => {
       if (!controls.object) return;
-      pending = controls.object.position;
+      pending = {
+        pos: controls.object.position.clone(),
+        rotY: controls.object.rotation.y,
+        scale: controls.object.scale.clone(),
+      };
       if (!raf) raf = requestAnimationFrame(flush);
     };
     controls.addEventListener("dragging-changed", onDragging as never);
@@ -197,10 +318,21 @@ function Gizmo({ object, onDragStart, onDrag, onDragEnd }: {
       scene.remove(helper);
       controls.dispose();
     };
-  }, [controls, scene]);
+  }, [controls, scene, orbitRef]);
+  useEffect(() => {
+    controls.mode = mode;
+    controls.showX = true;
+    controls.showZ = true;
+    controls.showY = mode === "rotate" ? true : showY;
+    if (mode === "rotate") { controls.showX = false; controls.showZ = false; }
+    controls.translationSnap = snap ? SNAP_FT : null;
+    controls.rotationSnap = snap ? SNAP_RAD : null;
+    controls.scaleSnap = snap ? 0.1 : null;
+  }, [controls, mode, snap, showY]);
   useEffect(() => {
     if (object) controls.attach(object);
     else controls.detach();
+    controls.enabled = !!object;
   }, [controls, object]);
   return null;
 }
@@ -705,11 +837,13 @@ function LightFixture({ it, fx, fog, detail, castShadow, shadowSize, allowBeam }
   const H = Math.max(1, it.heightFt || 6.4);
   const spotRef = useRef<THREE.SpotLight>(null);
   const target = useMemo(() => new THREE.Object3D(), []);
-  const f = fwdOf(it.rot);
+  /* Local +Z is forward: the item group carries rotYOf(it.rot) for
+     every kind (lights included), so model, beam and spot target all
+     live in local space and the turn gizmo rotates them together. */
   useEffect(() => {
-    target.position.set(f.x * 12, Math.max(0.4, H - 2.2), f.z * 12);
+    target.position.set(0, Math.max(0.4, H - 2.2), 12);
     if (spotRef.current) spotRef.current.target = target;
-  }, [target, f.x, f.z, H]);
+  }, [target, H]);
   const beamLen = 15;
   const beamR = Math.tan(Math.min(80, (fx?.beamDeg ?? 55) / 2) * D2R) * beamLen;
   const vol = allowBeam && fx && !fx.off && !fx.negative
@@ -721,9 +855,7 @@ function LightFixture({ it, fx, fog, detail, castShadow, shadowSize, allowBeam }
   }, [shadowSize, castShadow]);
   return (
     <group>
-      <group rotation={[0, rotYOf(it.rot), 0]}>
-        <StudioLightModel it={it} fx={fx} detail={detail} height={H} />
-      </group>
+      <StudioLightModel it={it} fx={fx} detail={detail} height={H} />
       <primitive object={target} />
       {fx && !fx.negative && (
         <spotLight ref={spotRef}
@@ -741,7 +873,7 @@ function LightFixture({ it, fx, fog, detail, castShadow, shadowSize, allowBeam }
         />
       )}
       {vol > 0.02 && (
-        <group position={[0, H, 0]} rotation={[0, rotYOf(it.rot), 0]}>
+        <group position={[0, H, 0]}>
           <mesh position={[0, -beamLen * 0.08, beamLen / 2]} rotation={[Math.PI / 2 - 0.1, 0, 0]}
             name="no-shadow">
             <coneGeometry args={[beamR, beamLen, 16, 1, true]} />
@@ -890,6 +1022,9 @@ interface ItemNodeProps {
   castShadow: boolean; shadowSize: number; allowBeam: boolean;
   detail: DetailTier; phase: number;
   onSelect?: (id: string) => void;
+  onPointerDownItem: (e: ThreeEvent<PointerEvent>, it: Item3D) => void;
+  onDoubleClickItem: (id: string) => void;
+  onHoverItem: (id: string | null) => void;
   registerRef: (id: string, obj: THREE.Group | null) => void;
 }
 /* Playback rebuilds the items array every frame; this comparator keeps
@@ -933,7 +1068,28 @@ function ContactShadow({ it, detail }: { it: Item3D; detail: DetailTier }) {
   );
 }
 
-const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castShadow, shadowSize, allowBeam, detail, phase, onSelect, registerRef }: ItemNodeProps) {
+/* Selection cage: amber footprint × height outline around the selected
+   object (plus the floor ring), readable through set pieces so the
+   selection never gets lost behind a backdrop. */
+function SelectionBox({ it }: { it: Item3D }) {
+  const wide = it.label.includes("Couple") || it.label.includes("Group") ||
+    it.label.includes("Crowd");
+  const w = Math.max(wide ? 6.6 : 1.3, it.w + 0.35);
+  const d = Math.max(1.3, it.h + 0.35);
+  const h = Math.max(0.7, it.heightFt + 0.45);
+  const geo = useMemo(
+    () => new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d)), [w, h, d]);
+  useEffect(() => () => geo.dispose(), [geo]);
+  return (
+    <lineSegments geometry={geo} position={[0, h / 2, 0]}
+      name="no-shadow" renderOrder={50}>
+      <lineBasicMaterial color="#f5b95e" transparent opacity={0.75}
+        depthTest={false} />
+    </lineSegments>
+  );
+}
+
+const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castShadow, shadowSize, allowBeam, detail, phase, onSelect, onPointerDownItem, onDoubleClickItem, onHoverItem, registerRef }: ItemNodeProps) {
   const groupRef = useRef<THREE.Group>(null);
   useEffect(() => {
     registerRef(it.id, groupRef.current);
@@ -950,10 +1106,24 @@ const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castSh
     : it.kind === "light" || it.kind === "camera" ? it.heightFt + 1.7 : null;
   return (
     <group ref={groupRef} position={[it.x, 0, it.y]}
-      rotation={[0, it.kind === "light" ? 0 : rotYOf(it.rot), 0]}
+      rotation={[0, rotYOf(it.rot), 0]}
       onClick={(e: ThreeEvent<MouseEvent>) => {
+        /* A drag that orbited the view must not also select whatever
+           happens to be under the pointer on release. */
+        if (e.delta > 6) return;
         if (onSelect && it.kind !== "road") { e.stopPropagation(); onSelect(it.id); }
-      }}>
+      }}
+      onDoubleClick={(e: ThreeEvent<MouseEvent>) => {
+        if (it.kind === "road") return;
+        e.stopPropagation();
+        onSelect?.(it.id);
+        onDoubleClickItem(it.id);
+      }}
+      onPointerDown={(e: ThreeEvent<PointerEvent>) => onPointerDownItem(e, it)}
+      onPointerOver={(e: ThreeEvent<PointerEvent>) => {
+        e.stopPropagation(); onHoverItem(it.id);
+      }}
+      onPointerOut={() => onHoverItem(null)}>
       <ContactShadow it={it} detail={detail} />
       {it.kind === "cast" && <Person it={it} walking={walking} />}
       {it.kind === "light" && <LightFixture it={it} fx={fx} fog={fog} detail={detail}
@@ -962,10 +1132,13 @@ const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castSh
       {it.kind !== "cast" && it.kind !== "light" && it.kind !== "camera" &&
         <SetPiece it={it} detail={detail} phase={phase} />}
       {selected && (
-        <mesh position={[0, 0.06, 0]} rotation={[-Math.PI / 2, 0, 0]} name="no-shadow">
-          <ringGeometry args={[Math.max(it.w, it.h) * 0.62, Math.max(it.w, it.h) * 0.62 + 0.22, 36]} />
-          <meshBasicMaterial color="#f5b95e" transparent opacity={0.95} depthWrite={false} />
-        </mesh>
+        <>
+          <mesh position={[0, 0.06, 0]} rotation={[-Math.PI / 2, 0, 0]} name="no-shadow">
+            <ringGeometry args={[Math.max(it.w, it.h) * 0.62, Math.max(it.w, it.h) * 0.62 + 0.22, 36]} />
+            <meshBasicMaterial color="#f5b95e" transparent opacity={0.95} depthWrite={false} />
+          </mesh>
+          <SelectionBox it={it} />
+        </>
       )}
       {labelY != null && <Label text={it.label} y={labelY} selected={selected} />}
     </group>
@@ -974,7 +1147,10 @@ const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castSh
   if (a.selected !== b.selected || a.walking !== b.walking ||
       a.castShadow !== b.castShadow || a.shadowSize !== b.shadowSize ||
       a.allowBeam !== b.allowBeam || a.fog !== b.fog || a.detail !== b.detail ||
-      a.onSelect !== b.onSelect || a.registerRef !== b.registerRef) return false;
+      a.onSelect !== b.onSelect || a.registerRef !== b.registerRef ||
+      a.onPointerDownItem !== b.onPointerDownItem ||
+      a.onDoubleClickItem !== b.onDoubleClickItem ||
+      a.onHoverItem !== b.onHoverItem) return false;
   /* Dolly/jib node motion rides the playback phase (quantized). */
   if (a.it.kind === "grip" &&
       Math.round(a.phase * 60) !== Math.round(b.phase * 60)) return false;
@@ -1015,9 +1191,16 @@ function FpsMonitor({ onFps }: { onFps: (fps: number) => void }) {
   return null;
 }
 
-function SceneRoot(props: Studio3DProps & { autoRotate: boolean; tier: Tier; onFps: (fps: number) => void }) {
+function SceneRoot(props: Studio3DProps & {
+  autoRotate: boolean; tier: Tier; onFps: (fps: number) => void;
+  navMode: NavMode; gizmoMode: GizmoMode; snapOn: boolean;
+  viewportApiRef: { current: ViewportApi | null };
+}) {
   const { items, scene, lightFx, selectedId, onMoveItem, onMoveStart,
-    movingIds, autoRotate, tier, onFps, time, length } = props;
+    movingIds, autoRotate, tier, onFps, time, length,
+    navMode, gizmoMode, snapOn, viewportApiRef } = props;
+  const canEdit3d = props.canEdit !== false && !!onMoveItem;
+  const camera = useThree((s) => s.camera);
   const phase = length > 0 ? Math.min(1, Math.max(0, time / length)) : 0;
   const quality = TIERS[tier];
   const gl = useThree((s) => s.gl);
@@ -1028,6 +1211,268 @@ function SceneRoot(props: Studio3DProps & { autoRotate: boolean; tier: Tier; onF
   selectRef.current = props.onSelect;
   const stableSelect = useMemo(
     () => (id: string) => selectRef.current?.(id), []);
+  /* Latest props for stable handlers (ItemNode memo stays intact). */
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const orbitRef = useRef<OrbitControlsImpl | null>(null);
+  /* Camera fly-to state, advanced by the render loop's own useFrame
+     below — one rAF drives rendering, damping and fly-tos together,
+     so transitions can never jitter against a second ticker. */
+  const tweenRef = useRef<null | {
+    p0: THREE.Vector3; p1: THREE.Vector3;
+    t0: THREE.Vector3; t1: THREE.Vector3;
+    start: number; dur: number;
+  }>(null);
+  const autoRotateRef = useRef(autoRotate);
+  autoRotateRef.current = autoRotate;
+
+  const itemCenter = (it: Item3D) =>
+    new THREE.Vector3(it.x, clampN(it.heightFt * 0.55, 0.8, 7), it.y);
+  const killTween = useMemo(() => () => {
+    tweenRef.current = null;
+    const orbit = orbitRef.current;
+    if (orbit) {
+      orbit.enableDamping = true;
+      orbit.autoRotate = autoRotateRef.current;
+    }
+  }, []);
+  /* Smooth fly-to: ease camera + pivot together (power3-out); any
+     user grab (orbit "start") kills it instantly, so it never fights
+     the hand. Reduced-motion users get an instant cut instead. */
+  const flyTo = useMemo(() => (camPos: THREE.Vector3, target: THREE.Vector3, dur = 0.65) => {
+    const orbit = orbitRef.current;
+    if (!orbit) {
+      camera.position.copy(camPos);
+      camera.lookAt(target);
+      return;
+    }
+    if (reducedMotion() || dur <= 0) {
+      killTween();
+      camera.position.copy(camPos);
+      orbit.target.copy(target);
+      orbit.update();
+      return;
+    }
+    orbit.enableDamping = false;
+    orbit.autoRotate = false;
+    tweenRef.current = {
+      p0: camera.position.clone(), p1: camPos.clone(),
+      t0: orbit.target.clone(), t1: target.clone(),
+      start: performance.now(), dur: dur * 1000,
+    };
+  }, [camera, killTween]);
+  useFrame(() => {
+    const tw = tweenRef.current;
+    const orbit = orbitRef.current;
+    if (!tw || !orbit) return;
+    const t = Math.min(1, (performance.now() - tw.start) / tw.dur);
+    const e = 1 - Math.pow(1 - t, 3); /* power3-out */
+    camera.position.lerpVectors(tw.p0, tw.p1, e);
+    orbit.target.lerpVectors(tw.t0, tw.t1, e);
+    orbit.update();
+    if (t >= 1) killTween();
+  });
+
+  /* Viewport camera API for the DOM toolbar + keyboard. */
+  useEffect(() => {
+    const api: ViewportApi = {
+      lastTransformAt: viewportApiRef.current?.lastTransformAt ?? 0,
+      focusItem: (id) => {
+        const orbit = orbitRef.current;
+        const it = propsRef.current.items.find((i) => i.id === id);
+        if (!orbit || !it) return;
+        const center = itemCenter(it);
+        const dir = camera.position.clone().sub(orbit.target);
+        if (dir.lengthSq() < 0.01) dir.set(0.62, 0.48, 0.78);
+        dir.normalize();
+        if (dir.y < 0.16) { dir.y = 0.16; dir.normalize(); }
+        const dist = clampN(Math.max(it.w, it.h, it.heightFt) * 3.1, 9, 34);
+        flyTo(center.clone().add(dir.multiplyScalar(dist)), center, 0.7);
+      },
+      focusSelected: () => {
+        const id = propsRef.current.selectedId;
+        if (id) { api.focusItem(id); return; }
+        const sc = propsRef.current.scene;
+        flyTo(new THREE.Vector3(sc.roomL * 0.72, sc.roomH + 9, sc.roomW * 0.98),
+          new THREE.Vector3(0, 2.6, 0), 0.7);
+      },
+      resetView: () => {
+        const sc = propsRef.current.scene;
+        flyTo(new THREE.Vector3(sc.roomL * 0.72, sc.roomH + 9, sc.roomW * 0.98),
+          new THREE.Vector3(0, 2.6, 0), 0.7);
+      },
+      preset: (v) => {
+        const orbit = orbitRef.current;
+        if (!orbit) return;
+        const sc = propsRef.current.scene;
+        const sel = propsRef.current.items.find(
+          (i) => i.id === propsRef.current.selectedId);
+        const target = sel ? itemCenter(sel) : orbit.target.clone();
+        const dist = clampN(Math.max(sc.roomL, sc.roomW) * 1.08 + 8, 20, 72);
+        const dirs: Record<ViewPreset, [number, number, number]> = {
+          perspective: [0.62, 0.48, 0.78],
+          front: [0, 0.24, 1], back: [0, 0.24, -1],
+          left: [-1, 0.24, 0], right: [1, 0.24, 0],
+          top: [0.0001, 1, 0.0001],
+        };
+        const d = new THREE.Vector3(...dirs[v]).normalize();
+        flyTo(target.clone().add(d.multiplyScalar(dist)), target, 0.75);
+      },
+      zoomBy: (factor) => {
+        const orbit = orbitRef.current;
+        if (!orbit) return;
+        const offset = camera.position.clone().sub(orbit.target);
+        const dist = clampN(offset.length() * factor, orbit.minDistance, orbit.maxDistance);
+        flyTo(orbit.target.clone().add(offset.normalize().multiplyScalar(dist)),
+          orbit.target.clone(), 0.35);
+      },
+      panBy: (dx, dy) => {
+        const orbit = orbitRef.current;
+        if (!orbit) return;
+        const step = camera.position.distanceTo(orbit.target) * 0.09;
+        const right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0);
+        const up = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1);
+        const delta = right.multiplyScalar(dx * step).add(up.multiplyScalar(dy * step));
+        flyTo(camera.position.clone().add(delta),
+          orbit.target.clone().add(delta), 0.35);
+      },
+    };
+    viewportApiRef.current = api;
+    return () => { if (viewportApiRef.current === api) viewportApiRef.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [camera, flyTo]);
+
+  /* Orbit pivot follows the selection: selecting an object glides the
+     pivot (and camera, same delta — view direction unchanged) onto it,
+     so rotate always orbits the thing you picked. Never during move
+     playback, and any grab interrupts the glide. */
+  const prevSelectedRef = useRef(selectedId);
+  useEffect(() => {
+    const prev = prevSelectedRef.current;
+    prevSelectedRef.current = selectedId;
+    if (prev === selectedId || !selectedId || propsRef.current.playing) return;
+    const orbit = orbitRef.current;
+    const it = propsRef.current.items.find((i) => i.id === selectedId);
+    if (!orbit || !it) return;
+    const center = itemCenter(it);
+    const delta = center.clone().sub(orbit.target);
+    if (delta.length() < 0.6) return;
+    flyTo(camera.position.clone().add(delta), center, 0.55);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId]);
+
+  /* After a move drag, if the pivot was sitting on the object, carry
+     it along so orbiting still pivots on the object. */
+  const carryPivot = (from: THREE.Vector3, to: THREE.Vector3) => {
+    const orbit = orbitRef.current;
+    if (!orbit || orbit.target.distanceTo(from) > 2.2) return;
+    const delta = to.clone().sub(from);
+    if (delta.lengthSq() < 0.0004) return;
+    flyTo(camera.position.clone().add(delta),
+      orbit.target.clone().add(delta), 0.4);
+  };
+
+  /* Direct floor drag: drag the selected object itself to move it
+     (Alt-drag grabs any object). Orbit is disabled for the gesture;
+     history is pushed once, on first real movement. */
+  const directDragRef = useRef<null | {
+    id: string; label: string; offX: number; offZ: number;
+    startX: number; startY: number; moved: boolean;
+    center: THREE.Vector3; cleanup: () => void;
+  }>(null);
+  const onPointerDownItem = useMemo(() => (e: ThreeEvent<PointerEvent>, it: Item3D) => {
+    const p = propsRef.current;
+    const ne = e.nativeEvent;
+    if (p.canEdit === false || !p.onMoveItem || it.kind === "road") return;
+    if (p.navMode !== "rotate" || p.gizmoMode !== "translate") return;
+    if (ne.pointerType === "mouse" && ne.button !== 0) return;
+    const isSelected = p.selectedId === it.id;
+    if (!isSelected && !ne.altKey) return; /* plain drag orbits; click selects */
+    const floor = new THREE.Vector3();
+    if (!e.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), floor)) return;
+    e.stopPropagation();
+    killTween();
+    if (!isSelected) p.onSelect?.(it.id);
+    const orbit = orbitRef.current;
+    if (orbit) orbit.enabled = false;
+    const drag = {
+      id: it.id, label: it.label,
+      offX: it.x - floor.x, offZ: it.y - floor.z,
+      startX: it.x, startY: it.y, moved: false,
+      center: itemCenter(it), cleanup: () => {},
+    };
+    directDragRef.current = drag;
+    const canvas = gl.domElement;
+    try { canvas.setPointerCapture(ne.pointerId); } catch { /* already captured */ }
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hit = new THREE.Vector3();
+    let raf = 0;
+    let pending: { x: number; y: number } | null = null;
+    const flush = () => {
+      raf = 0;
+      if (pending) {
+        const pt = pending; pending = null;
+        propsRef.current.onMoveItem?.(drag.id, pt.x, pt.y);
+      }
+    };
+    const onMove = (ev: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      ndc.set(((ev.clientX - rect.left) / rect.width) * 2 - 1,
+        -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(ndc, camera);
+      if (!raycaster.ray.intersectPlane(plane, hit)) return;
+      let nx = hit.x + drag.offX;
+      let ny = hit.z + drag.offZ;
+      if (propsRef.current.snapOn) {
+        nx = Math.round(nx / SNAP_FT) * SNAP_FT;
+        ny = Math.round(ny / SNAP_FT) * SNAP_FT;
+      }
+      if (!drag.moved && Math.hypot(nx - drag.startX, ny - drag.startY) < 0.08) return;
+      if (!drag.moved) {
+        drag.moved = true;
+        propsRef.current.onMoveStart?.(drag.id, `Move ${drag.label} in 3D`);
+      }
+      pending = { x: nx, y: ny };
+      if (!raf) raf = requestAnimationFrame(flush);
+    };
+    const onUp = () => {
+      drag.cleanup();
+      if (raf) cancelAnimationFrame(raf);
+      flush();
+      if (orbitRef.current) orbitRef.current.enabled = true;
+      if (viewportApiRef.current) viewportApiRef.current.lastTransformAt = Date.now();
+      if (drag.moved) {
+        const cur = propsRef.current.items.find((i) => i.id === drag.id);
+        if (cur) carryPivot(drag.center, itemCenter(cur));
+      }
+      directDragRef.current = null;
+    };
+    drag.cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [camera, gl, killTween]);
+  useEffect(() => () => directDragRef.current?.cleanup(), []);
+  const onDoubleClickItem = useMemo(() => (id: string) => {
+    viewportApiRef.current?.focusItem(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const onHoverItem = useMemo(() => (id: string | null) => {
+    const p = propsRef.current;
+    if (directDragRef.current) return;
+    gl.domElement.style.cursor = id && id === p.selectedId &&
+      p.canEdit !== false && p.navMode === "rotate" && p.gizmoMode === "translate"
+      ? "move"
+      : p.navMode === "pan" ? "move" : p.navMode === "zoom" ? "zoom-in" : "grab";
+  }, [gl]);
+
   const sky = useMemo(() => skyFor(scene),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [scene.sky, scene.sunElevationDeg]);
@@ -1083,8 +1528,22 @@ function SceneRoot(props: Studio3DProps & { autoRotate: boolean; tier: Tier; onF
   }, []);
   const [gizmoObj, setGizmoObj] = useState<THREE.Object3D | null>(null);
   useEffect(() => {
-    setGizmoObj(selectedId && onMoveItem ? refs.current.get(selectedId) ?? null : null);
-  }, [selectedId, onMoveItem, items]);
+    setGizmoObj(selectedId && canEdit3d ? refs.current.get(selectedId) ?? null : null);
+  }, [selectedId, canEdit3d, items]);
+  const selectedItem = items.find((i) => i.id === selectedId) ?? null;
+  /* Y axis only where height is a real doc value: fixture/camera
+     height on move, footprint height on scale (never wall/road). */
+  const gizmoShowY = !selectedItem ? true
+    : gizmoMode === "scale"
+      ? selectedItem.kind !== "wall" && selectedItem.kind !== "road"
+      : ["light", "camera"].includes(selectedItem.kind);
+  /* Drag-start snapshot: height/scale write-backs are computed from
+     the base values, never from the live-updated doc (which would
+     compound every frame). */
+  const gizmoBaseRef = useRef<null | {
+    id: string; w: number; h: number; heightFt: number; center: THREE.Vector3;
+  }>(null);
+  const gizmoDraggingRef = useRef(false);
   const rigLux = useMemo(
     () => Object.values(lightFx).reduce((a, f) => a + (f.off ? 0 : f.luxAtSubject), 0),
     [lightFx]);
@@ -1096,7 +1555,6 @@ function SceneRoot(props: Studio3DProps & { autoRotate: boolean; tier: Tier; onF
     Math.max(3, Math.sin(sunElev) * 55),
     sunF.z * Math.cos(sunElev) * 55,
   ];
-  const dragging = useRef(false);
   const sunHalf = Math.max(scene.roomL, scene.roomW) / 2 + 7;
   return (
     <group>
@@ -1122,26 +1580,67 @@ function SceneRoot(props: Studio3DProps & { autoRotate: boolean; tier: Tier; onF
           castShadow={shadowIds.has(it.id)}
           shadowSize={quality.spotShadow}
           allowBeam={beamIds.has(it.id)} detail={tier} phase={phase}
-          onSelect={stableSelect} registerRef={registerRef} />
+          onSelect={stableSelect} registerRef={registerRef}
+          onPointerDownItem={onPointerDownItem}
+          onDoubleClickItem={onDoubleClickItem}
+          onHoverItem={onHoverItem} />
       ))}
       <Atmosphere scene={scene} rigLux={rigLux} particleScale={quality.particles} />
       <FpsMonitor onFps={onFps} />
-      <Controls autoRotate={autoRotate} targetY={2.6} />
-      {onMoveItem && (
-        <Gizmo object={gizmoObj}
+      <Controls autoRotate={autoRotate} navMode={navMode}
+        roomL={scene.roomL} roomW={scene.roomW} roomH={scene.roomH}
+        orbitRef={orbitRef} onUserStart={killTween} />
+      {canEdit3d && (
+        <Gizmo object={gizmoObj} mode={gizmoMode} snap={snapOn}
+          showY={gizmoShowY} orbitRef={orbitRef}
           onDragStart={() => {
-            dragging.current = true;
-            if (selectedId) onMoveStart?.(selectedId);
-          }}
-          onDrag={(pos) => {
-            if (!selectedId || !dragging.current) return;
-            const it = items.find((i) => i.id === selectedId);
+            gizmoDraggingRef.current = true;
+            killTween();
+            const it = selectedItem;
             if (!it) return;
-            const height = it.kind === "light" || it.kind === "camera"
-              ? Math.max(0.8, Math.min(18, it.heightFt + pos.y)) : undefined;
-            onMoveItem(selectedId, pos.x, pos.z, height);
+            gizmoBaseRef.current = {
+              id: it.id, w: it.w, h: it.h, heightFt: it.heightFt,
+              center: itemCenter(it),
+            };
+            const verb = gizmoMode === "rotate" ? "Turn"
+              : gizmoMode === "scale" ? "Scale" : "Move";
+            onMoveStart?.(it.id, `${verb} ${it.label} in 3D`);
           }}
-          onDragEnd={() => { dragging.current = false; }} />
+          onDrag={(st) => {
+            const base = gizmoBaseRef.current;
+            if (!base || !gizmoDraggingRef.current) return;
+            if (gizmoMode === "translate") {
+              const height = gizmoShowY
+                ? clampN(base.heightFt + st.pos.y, 0.8, 18) : undefined;
+              onMoveItem?.(base.id, st.pos.x, st.pos.z, height);
+            } else if (gizmoMode === "rotate") {
+              const rotDeg = ((180 - st.rotY / D2R) % 360 + 360) % 360;
+              props.onRotateItem?.(base.id, Math.round(rotDeg * 10) / 10);
+            } else {
+              const w = clampN(base.w * Math.abs(st.scale.x), 0.5, 60);
+              const h = clampN(base.h * Math.abs(st.scale.z), 0.5, 60);
+              const height = gizmoShowY
+                ? clampN(base.heightFt * Math.abs(st.scale.y), 0.5, 20) : undefined;
+              props.onScaleItem?.(base.id,
+                Math.round(w * 100) / 100, Math.round(h * 100) / 100, height);
+              /* Doc now carries the new size — reset the group scale
+                 so it is not applied twice. TransformControls computes
+                 scale from its drag-start snapshot, so this is safe. */
+              gizmoObj?.scale.set(1, 1, 1);
+            }
+          }}
+          onDragEnd={() => {
+            gizmoDraggingRef.current = false;
+            gizmoObj?.scale.set(1, 1, 1);
+            if (viewportApiRef.current)
+              viewportApiRef.current.lastTransformAt = Date.now();
+            const base = gizmoBaseRef.current;
+            gizmoBaseRef.current = null;
+            if (base && gizmoMode === "translate") {
+              const cur = propsRef.current.items.find((i) => i.id === base.id);
+              if (cur) carryPivot(base.center, itemCenter(cur));
+            }
+          }} />
       )}
     </group>
   );
@@ -1180,7 +1679,23 @@ function Studio3DInner(props: Studio3DProps) {
   const { scene, playing, time, length, loop, moveKind, moveLabel, moveNonce,
     onTogglePlay, onScrub, onEnded, onShotSize } = props;
   const [autoRotate, setAutoRotate] = useState(false);
-  const [viewNonce, setViewNonce] = useState(0);
+  /* Viewport control state: nav mode (left-drag / one finger), gizmo
+     mode, snap (shared with the Plan when the parent passes it). */
+  const [navMode, setNavMode] = useState<NavMode>("rotate");
+  const [gizmoMode, setGizmoMode] = useState<GizmoMode>("translate");
+  const [localSnap, setLocalSnap] = useState(true);
+  const snapOn = props.snap ?? localSnap;
+  const toggleSnap = () => {
+    if (props.onToggleSnap) props.onToggleSnap();
+    else setLocalSnap((v) => !v);
+  };
+  const [viewsOpen, setViewsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const viewportApiRef = useRef<ViewportApi | null>(null);
+  const hoverRef = useRef(false);
+  const downPosRef = useRef<{ x: number; y: number } | null>(null);
+  const canEdit3d = props.canEdit !== false && !!props.onMoveItem;
+  const selectedItem = props.items.find((i) => i.id === props.selectedId) ?? null;
   const rootRef = useRef<HTMLDivElement>(null);
   const tlRef = useRef<gsap.core.Timeline | null>(null);
   const proxyRef = useRef({ p: 0 });
@@ -1307,15 +1822,91 @@ function Studio3DInner(props: Studio3DProps) {
     if (Math.abs(tl.progress() - p) > 0.002) tl.progress(p);
   }, [time, length, playing]);
 
+  /* Viewport keyboard map, active only while the pointer is over the
+     viewport or focus is inside it — everywhere else the editor's
+     global shortcuts keep their meaning. Capture phase + stop
+     propagation so a handled key never also triggers the Plan action
+     (e.g. 0 resets this view instead of fitting the plan). */
+  const keyStateRef = useRef({ canEdit3d, viewsOpen, helpOpen });
+  keyStateRef.current = { canEdit3d, viewsOpen, helpOpen };
+  const togglePlayRef = useRef(onTogglePlay);
+  togglePlayRef.current = onTogglePlay;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" ||
+          target?.isContentEditable) return;
+      const active = hoverRef.current ||
+        (!!rootRef.current && !!document.activeElement &&
+          rootRef.current.contains(document.activeElement));
+      if (!active) return;
+      const api = viewportApiRef.current;
+      const ks = keyStateRef.current;
+      const key = e.key;
+      const lower = key.toLowerCase();
+      let handled = true;
+      if (key === "Escape" && (ks.viewsOpen || ks.helpOpen)) {
+        setViewsOpen(false); setHelpOpen(false);
+      } else if (lower === "f") api?.focusSelected();
+      else if (key === "Home" || key === "0") api?.resetView();
+      else if (["1", "2", "3", "4", "5", "6"].includes(key)) {
+        const preset = VIEW_PRESETS[Number(key) - 1];
+        if (preset) api?.preset(preset.id);
+      } else if (lower === "w" && ks.canEdit3d) setGizmoMode("translate");
+      else if (lower === "e" && ks.canEdit3d) setGizmoMode("rotate");
+      else if (lower === "s" && ks.canEdit3d) setGizmoMode("scale");
+      else if (key === "+" || key === "=") api?.zoomBy(0.78);
+      else if (key === "-" || key === "_") api?.zoomBy(1.28);
+      else if (key === " " && tag !== "BUTTON") togglePlayRef.current();
+      else if (e.shiftKey && key.startsWith("Arrow")) {
+        api?.panBy(key === "ArrowRight" ? 1 : key === "ArrowLeft" ? -1 : 0,
+          key === "ArrowUp" ? 1 : key === "ArrowDown" ? -1 : 0);
+      } else handled = false;
+      if (handled) { e.preventDefault(); e.stopPropagation(); }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
   const ctrl = "rounded-[3px] bg-black/55 px-2.5 py-1.5 text-[11.5px] font-bold text-[#e8dcc2] ring-1 ring-[#453a26] transition hover:bg-[#372c1b] hover:text-[#fff7e8]";
+  const toolBtn = (opts: {
+    label: string; icon: string; tip: string; active?: boolean;
+    disabled?: boolean; ariaLabel?: string; onClick: () => void;
+  }) => (
+    <button key={opts.label} type="button" title={opts.tip}
+      aria-label={opts.ariaLabel ?? opts.label}
+      aria-pressed={opts.active}
+      disabled={opts.disabled}
+      className={`flex shrink-0 items-center gap-1 rounded-[3px] px-2 py-1.5 text-[11.5px] font-bold transition-colors disabled:opacity-35 ${
+        opts.active
+          ? "bg-[#f5b95e] text-[#241a0c]"
+          : "text-[#e8dcc2] hover:bg-[#372c1b] hover:text-[#fff7e8]"}`}
+      onClick={opts.onClick}>
+      <span aria-hidden className="text-[13px] leading-none">{opts.icon}</span>
+      {opts.label}
+    </button>
+  );
+  const toolDivider = (
+    <span aria-hidden className="mx-0.5 h-5 w-px shrink-0 bg-[#453a26]" />
+  );
+
   const camPos: [number, number, number] = [
     scene.roomL * 0.72, scene.roomH + 9, scene.roomW * 0.98,
   ];
   return (
-    <div ref={rootRef} className="relative h-[min(68vh,560px)] min-h-[380px] overflow-hidden rounded-[4px] bg-black ring-1 ring-[#453a26]">
+    <div ref={rootRef}
+      className="relative h-[min(68vh,560px)] min-h-[380px] touch-none overflow-hidden overscroll-none rounded-[4px] bg-black ring-1 ring-[#453a26] [&_canvas]:touch-none"
+      onPointerEnter={() => { hoverRef.current = true; }}
+      onPointerLeave={() => { hoverRef.current = false; }}
+      onPointerDownCapture={(e) => {
+        hoverRef.current = true;
+        downPosRef.current = { x: e.clientX, y: e.clientY };
+      }}
+      onContextMenu={(e) => e.preventDefault()}>
       <WebGLBoundary>
         <Canvas
-          key={viewNonce}
           shadows
           dpr={[1, TIERS[tier].dpr]}
           camera={{ position: camPos, fov: 42, near: 0.5, far: 320 }}
@@ -1332,13 +1923,23 @@ function Studio3DInner(props: Studio3DProps) {
             gl.toneMappingExposure = 1.28;
             gl.outputColorSpace = THREE.SRGBColorSpace;
           }}
-          onPointerMissed={() => { /* keep selection; Plan click deselects */ }}
-          aria-label={`3D set viewport — ${scene.envLabel}. Drag to orbit, scroll or pinch to zoom, click an object to select it.`}
+          onPointerMissed={(e) => {
+            /* Plain click on empty space deselects; an orbit drag or a
+               just-finished gizmo/direct drag never does. */
+            if (!props.onDeselect || !props.selectedId) return;
+            if (Date.now() - (viewportApiRef.current?.lastTransformAt ?? 0) < 300) return;
+            const down = downPosRef.current;
+            if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
+            props.onDeselect();
+          }}
+          aria-label={`3D set viewport — ${scene.envLabel}. Drag to orbit, right-drag to pan, scroll or pinch to zoom, click an object to select it, double-click to focus it.`}
           role="img"
         >
           <color attach="background" args={[skyFor(scene)]} />
-          <SceneRoot {...props} autoRotate={autoRotate && !reduced}
-            tier={tier} onFps={onFps} />
+          <SceneRoot {...props} autoRotate={autoRotate && !reduced && !playing}
+            tier={tier} onFps={onFps} navMode={navMode}
+            gizmoMode={gizmoMode} snapOn={snapOn}
+            viewportApiRef={viewportApiRef} />
           {/* Post: bloom on emissive diffusers/LEDs/neon + vignette on
               Balanced/High; depth of field (High only) focused on the
               actor, range/bokeh from the preview camera aperture.
@@ -1362,8 +1963,8 @@ function Studio3DInner(props: Studio3DProps) {
           )}
         </Canvas>
       </WebGLBoundary>
-      <div className="absolute left-3 top-3 flex items-center gap-2 rounded-[3px] bg-black/50 py-1.5 pl-3 pr-3.5 text-[11.5px] font-bold text-[#eec27a] ring-1 ring-[#453a26]">
-        3D SET · {scene.envLabel} · Three.js
+      <div className="absolute left-3 top-3 flex max-w-[52vw] items-center gap-2 truncate rounded-[3px] bg-black/50 py-1.5 pl-3 pr-3.5 text-[11.5px] font-bold text-[#eec27a] ring-1 ring-[#453a26] sm:max-w-none">
+        <span className="truncate">3D SET · {scene.envLabel}<span className="hidden sm:inline"> · Three.js</span></span>
         {fps != null && (
           <span className="font-mono text-[11px] font-semibold text-[#e8dcc2]"
             aria-label={`3D frame rate ${fps} frames per second, ${tier} quality`}>
@@ -1371,7 +1972,7 @@ function Studio3DInner(props: Studio3DProps) {
           </span>
         )}
       </div>
-      <div className="absolute right-3 top-12 flex items-center gap-0.5 rounded-[3px] bg-black/55 p-1 ring-1 ring-[#453a26] sm:top-3"
+      <div className="absolute right-3 top-3 flex items-center gap-0.5 rounded-[3px] bg-black/55 p-1 ring-1 ring-[#453a26]"
         role="group" aria-label="3D quality">
         {(["auto", "high", "balanced", "fast"] as QualityMode[]).map((mode) => (
           <button key={mode} type="button" aria-pressed={qualityMode === mode}
@@ -1379,22 +1980,156 @@ function Studio3DInner(props: Studio3DProps) {
             title={mode === "auto"
               ? "Auto — steps quality down if frame rate drops, up with headroom"
               : `${mode[0]!.toUpperCase()}${mode.slice(1)} quality`}
-            className={`rounded-[3px] px-2 py-1 text-[11px] font-bold capitalize ${
+            className={`rounded-[3px] px-1.5 py-1 text-[10px] font-bold capitalize sm:px-2 sm:text-[11px] ${
               qualityMode === mode
                 ? "bg-[#372c1b] text-[#fff7e8]"
                 : "text-[#e8dcc2] hover:bg-[#372c1b] hover:text-[#fff7e8]"}`}
             onClick={() => pickQuality(mode)}>{mode}</button>
         ))}
       </div>
-      <span className="absolute left-3 top-12 hidden rounded-[3px] bg-black/45 px-3 py-1.5 text-[11px] font-semibold text-[#e8dcc2] ring-1 ring-[#453a26] md:block">
-        Drag to orbit · scroll / pinch to zoom · click to select · drag gizmo to move
-      </span>
+      {/* Control toolbar: navigation, object transform, focus, view
+          presets, snap, undo/redo, shortcuts. Scrolls sideways on
+          phones like the Plan toolbar; every button is labelled for
+          beginners and carries a tooltip with its shortcut. */}
+      <div role="toolbar" aria-label="3D viewport controls"
+        className="absolute left-1/2 top-[3.35rem] z-20 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-[3px] bg-black/60 p-1 ring-1 ring-[#453a26] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {toolBtn({ label: "Rotate", icon: "⟳", active: navMode === "rotate",
+          tip: "Rotate view — left-drag or one finger orbits (right-drag always pans)",
+          ariaLabel: "Rotate view mode — left-drag orbits",
+          onClick: () => setNavMode("rotate") })}
+        {toolBtn({ label: "Pan", icon: "✥", active: navMode === "pan",
+          tip: "Pan view — left-drag moves the view (right-drag pans in any mode)",
+          ariaLabel: "Pan view mode — left-drag pans",
+          onClick: () => setNavMode("pan") })}
+        {toolBtn({ label: "Zoom", icon: "⊕", active: navMode === "zoom",
+          tip: "Zoom — left-drag up/down or scroll / pinch; + and − keys too",
+          ariaLabel: "Zoom mode — left-drag zooms",
+          onClick: () => setNavMode("zoom") })}
+        {canEdit3d && toolDivider}
+        {canEdit3d && toolBtn({ label: "Move", icon: "✛", active: gizmoMode === "translate",
+          tip: "Move selected object — drag it or the gizmo arrows (W)",
+          ariaLabel: "Move selected object (W)",
+          onClick: () => setGizmoMode("translate") })}
+        {canEdit3d && toolBtn({ label: "Turn", icon: "↻", active: gizmoMode === "rotate",
+          tip: "Turn selected object — drag the ring around it (E)",
+          ariaLabel: "Turn selected object (E)",
+          onClick: () => setGizmoMode("rotate") })}
+        {canEdit3d && toolBtn({ label: "Scale", icon: "⤢", active: gizmoMode === "scale",
+          tip: "Scale selected object — drag the gizmo handles (S)",
+          ariaLabel: "Scale selected object (S)",
+          onClick: () => setGizmoMode("scale") })}
+        {toolDivider}
+        {toolBtn({ label: "Focus", icon: "◎",
+          tip: selectedItem
+            ? `Focus ${selectedItem.label} — smooth fly-to (F, or double-click it)`
+            : "Focus the set — select an object to focus it (F)",
+          ariaLabel: selectedItem ? `Focus ${selectedItem.label} (F)` : "Focus the set (F)",
+          onClick: () => viewportApiRef.current?.focusSelected() })}
+        {toolBtn({ label: "Views ▾", icon: "▦", active: viewsOpen,
+          tip: "View presets — Perspective, Front, Back, Left, Right, Top (keys 1–6)",
+          ariaLabel: "View presets menu",
+          onClick: () => { setViewsOpen((v) => !v); setHelpOpen(false); } })}
+        {canEdit3d && toolBtn({ label: "Snap", icon: "⌗", active: snapOn,
+          tip: snapOn
+            ? "Snap on — moves snap to 0.25 m, turns to 15° (G)"
+            : "Snap off — free placement; click for 0.25 m / 15° snap (G)",
+          ariaLabel: `Snap to grid ${snapOn ? "on" : "off"} (G)`,
+          onClick: toggleSnap })}
+        {props.onUndo && toolBtn({ label: "Undo", icon: "↩",
+          disabled: !props.canUndo,
+          tip: "Undo last edit (Ctrl/⌘+Z)",
+          onClick: () => props.onUndo?.() })}
+        {props.onRedo && toolBtn({ label: "Redo", icon: "↪",
+          disabled: !props.canRedo,
+          tip: "Redo (Ctrl/⌘+Shift+Z)",
+          onClick: () => props.onRedo?.() })}
+        {toolBtn({ label: "Help", icon: "?",
+          active: helpOpen,
+          tip: "3D controls and keyboard shortcuts",
+          ariaLabel: "3D controls help and shortcuts",
+          onClick: () => { setHelpOpen((v) => !v); setViewsOpen(false); } })}
+      </div>
+      {viewsOpen && (
+        <>
+          <button type="button" aria-label="Close view presets"
+            className="absolute inset-0 z-20 cursor-default"
+            onClick={() => setViewsOpen(false)} />
+          <div role="menu" aria-label="View presets"
+            className="absolute left-1/2 top-[6.15rem] z-30 w-52 -translate-x-1/2 rounded-[4px] bg-[#1d1710] p-1.5 shadow-[7px_7px_0_rgba(0,0,0,0.35)] ring-1 ring-[#453a26]">
+            {VIEW_PRESETS.map((v) => (
+              <button key={v.id} type="button" role="menuitem"
+                aria-label={`${v.label} view (${v.key})`}
+                className="flex w-full items-center justify-between rounded-[3px] px-2.5 py-2 text-left text-[13px] font-semibold text-[#e8dcc2] hover:bg-[#372c1b] hover:text-[#fff7e8]"
+                onClick={() => {
+                  viewportApiRef.current?.preset(v.id);
+                  setViewsOpen(false);
+                }}>
+                {v.label} view
+                <kbd className="rounded-[3px] bg-black/50 px-1.5 py-0.5 font-mono text-[11px] text-[#eec27a] ring-1 ring-[#453a26]">{v.key}</kbd>
+              </button>
+            ))}
+            <button type="button" role="menuitem"
+              aria-label="Reset view (Home)"
+              className="flex w-full items-center justify-between rounded-[3px] px-2.5 py-2 text-left text-[13px] font-semibold text-[#e8dcc2] hover:bg-[#372c1b] hover:text-[#fff7e8]"
+              onClick={() => {
+                viewportApiRef.current?.resetView();
+                setViewsOpen(false);
+              }}>
+              Reset view
+              <kbd className="rounded-[3px] bg-black/50 px-1.5 py-0.5 font-mono text-[11px] text-[#eec27a] ring-1 ring-[#453a26]">Home</kbd>
+            </button>
+          </div>
+        </>
+      )}
+      {helpOpen && (
+        <>
+          <button type="button" aria-label="Close 3D controls help"
+            className="absolute inset-0 z-20 cursor-default"
+            onClick={() => setHelpOpen(false)} />
+          <div role="dialog" aria-label="3D controls and shortcuts"
+            className="absolute left-1/2 top-[6.15rem] z-30 max-h-[calc(100%-8rem)] w-[min(92vw,350px)] -translate-x-1/2 overflow-y-auto rounded-[4px] bg-[#1d1710] p-4 shadow-[7px_7px_0_rgba(0,0,0,0.35)] ring-1 ring-[#453a26]">
+            <p className="text-[13px] font-bold text-[#eec27a]">3D controls</p>
+            <dl className="mt-2 space-y-1.5 text-[12.5px] leading-snug text-[#e8dcc2]">
+              {([
+                ["Left-drag / 1 finger", "Rotate around the selected object"],
+                ["Right-drag / middle-drag", "Pan the view"],
+                ["Wheel / pinch", "Zoom (toward the cursor)"],
+                ["2 fingers", "Pinch zoom + pan"],
+                ["Click object", "Select it — orbit pivots on it"],
+                ["Drag selected object", "Move it on the floor (Alt-drag grabs any object)"],
+                ["Double-click object", "Focus it"],
+                ["Click empty space", "Deselect"],
+                ["W / E / S", "Move / Turn / Scale gizmo"],
+                ["G", "Snap to grid on/off (0.25 m · 15°)"],
+                ["F", "Focus selected object"],
+                ["1–6", "Perspective · Front · Back · Left · Right · Top"],
+                ["Home / 0", "Reset view"],
+                ["+ / −", "Zoom in / out"],
+                ["Shift + arrows", "Pan the view (plain arrows nudge the object)"],
+                ["Space", "Play / pause the camera move"],
+                ["Ctrl/⌘+Z · Shift+Z", "Undo / redo"],
+                ["R", "Rotate selected item 15°"],
+              ] as [string, string][]).map(([k, v]) => (
+                <div key={k} className="flex items-baseline justify-between gap-3">
+                  <dt className="shrink-0 font-mono text-[11.5px] font-bold text-[#eec27a]">{k}</dt>
+                  <dd className="text-right">{v}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-3 text-[11.5px] leading-snug text-[#c9b995]">
+              Keyboard shortcuts work while the pointer is over the 3D view.
+            </p>
+          </div>
+        </>
+      )}
       <div className="absolute inset-x-3 bottom-3 flex flex-wrap items-end justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <button type="button" className={ctrl} aria-label="Reset 3D view"
-            onClick={() => setViewNonce((n) => n + 1)}>Reset view</button>
+          <button type="button" className={ctrl} aria-label="Reset 3D view (Home)"
+            title="Reset view — smooth fly back to the opening angle (Home)"
+            onClick={() => viewportApiRef.current?.resetView()}>Reset view</button>
           <button type="button" className={ctrl} aria-pressed={autoRotate}
             aria-label="Toggle 3D auto-rotate"
+            title="Slowly orbit the set automatically (pauses during camera-move playback)"
             onClick={() => setAutoRotate((v) => !v)}>
             {autoRotate ? "❚❚ Auto-rotate" : "▶ Auto-rotate"}
           </button>
