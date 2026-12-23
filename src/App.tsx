@@ -1,6 +1,16 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPE, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
+import { Studio3D, type Item3D, type LightFx3D, type MoveKind, type Scene3D } from "./Studio3D";
+import {
+  atmosphereSigma, clamp01 as clampPhys01, cosineFactor,
+  exposureFromLux, flashFraction, guideNumber, illuminance, kelvinToCss,
+  kelvinToRgb, keyFillRatio, luxToEv100, mixedKelvin, modifierPhysics,
+  miredShiftKelvin, shadowGeometry, sunAtHour,
+  transmittance, transmissionStops, volumetricBeam01, wrapFactor,
+  type IlluminanceBreakdown, type KeyFill,
+} from "./lightPhysics";
+
 import { ph_about_set, ph_backdrop_acoustic, ph_backdrop_curtain, ph_backdrop_green, ph_backdrop_neonsign, ph_backdrop_seamless, ph_cast_actor, ph_cast_crowd, ph_cast_dog, ph_cast_model, ph_env_beach, ph_env_cafe, ph_env_desert, ph_env_forest, ph_env_neon, ph_env_rain, ph_env_rooftop, ph_env_room, ph_env_street, ph_env_studio, ph_gear_bounce, ph_gear_cinema, ph_gear_crane, ph_gear_cstand, ph_gear_dolly, ph_gear_drone, ph_gear_fresnel, ph_gear_gimbal, ph_gear_handheld, ph_gear_headphones, ph_gear_led, ph_gear_lens_prime, ph_gear_lens_tele, ph_gear_mirrorless, ph_gear_podcastmic, ph_gear_practical, ph_gear_recorder, ph_gear_ringlight, ph_gear_shotgun, ph_gear_slider, ph_gear_softbox, ph_gear_tripod, ph_gear_tubelight, ph_gear_wireless, ph_hero_filmset, ph_look_doc, ph_look_golden, ph_look_horror, ph_look_moon, ph_look_neon, ph_look_noir, ph_look_romantic, ph_look_tealorange, ph_look_vintage, ph_look_window, ph_prop_book, ph_prop_laptop, ph_prop_mug, ph_prop_phone, ph_set_bedroom, ph_set_bookshelf, ph_set_car, ph_set_kitchen, ph_set_plant, ph_set_sofa, ph_set_tree, ph_signin_neon, ph_tpl_fashion, ph_tpl_podcast, ph_tpl_portrait, ph_tpl_product, ph_tpl_stage } from "./assets/photos";
 
 // Local/GitHub build: hosted SDK field metadata + safe-area scrim are no-ops;
@@ -1145,7 +1155,7 @@ const gelById = (id?: string): GelDef | null => GELS.find((g) => g.id === id) ??
 function effTempK(light: Item): number {
   const gel = gelById(light.gel);
   if (!gel || gel.mired === 0) return light.tempK;
-  return Math.round(1_000_000 / (1_000_000 / Math.max(1000, light.tempK) + gel.mired));
+  return miredShiftKelvin(light.tempK, gel.mired);
 }
 /** Fraction of full output this light actually emits: dimmer % in
     continuous mode, 2^-stops in flash mode, × gel transmission, 0 when
@@ -1154,7 +1164,7 @@ function effTempK(light: Item): number {
 function lightPower01(light: Item): number {
   if (light.lightOff) return 0;
   const base = light.lightMode === "flash"
-    ? Math.pow(2, -Math.min(8, Math.max(0, light.flashStops ?? 2)))
+    ? flashFraction(light.flashStops ?? 2)
     : Math.min(100, Math.max(0, light.intensity)) / 100;
   return base * (gelById(light.gel)?.transmission ?? 1);
 }
@@ -2386,9 +2396,10 @@ const SHORTCUTS: [string, string][] = [
   ["Presentation: ← → Space", "Previous / next slide"],
   ["Presentation: N / F", "Speaker notes / fullscreen"],
 ];
-/** Light colour from colour temperature — warm tungsten to cool daylight. */
-const tempColor = (k: number) => k < 3500 ? "#ffb35c" : k < 4500 ? "#ffcf87"
-  : k < 5800 ? "#ffe9b8" : k < 6800 ? "#fff3d6" : "#dceaff";
+/** Light colour from colour temperature — Planckian locus (black-body
+    chromaticity), so 3200K tungsten, 5600K daylight and 7500K shade
+    render their real hues and scrubbing Kelvin shifts colour smoothly. */
+const tempColor = (k: number) => kelvinToCss(k);
 const tempCone = (k: number) => k < 4500 ? "url(#cone-warm)" : k > 6200 ? "url(#cone-cool)" : "url(#cone-light)";
 
 /* ---------------- geometry helpers ---------------- */
@@ -2423,23 +2434,149 @@ function lightLux1m(light: Item): number {
   const base = light.gearId ? def.lux1m : Math.max(200, light.power * 32);
   return base * (modifierOf(light).mult);
 }
-/** Real illuminance at the subject: inverse-square from published lux @1m,
-    dimmer %, 3D distance (plan + height difference) and beam falloff —
-    full output inside the beam, cosine roll-off to the edge, spill beyond. */
-function lightLux(light: Item, subject: Item): number {
-  const planFt = dist(light, subject);
-  const dzFt = (light.height || 6.4) - Math.min(subject.height || 5.7, 5.7);
-  const dM = Math.max(0.3, ftToM(Math.hypot(planFt, dzFt)));
-  const aim = Math.abs(angleDiff(bearing(light.x, light.y, subject.x, subject.y), light.rot));
-  const halfBeam = Math.max(6, lightBeamDeg(light) / 2);
-  const beamFactor = aim <= halfBeam
-    ? 1 - 0.35 * (aim / halfBeam) ** 2
-    : Math.max(0, 0.65 * Math.cos(Math.min(90, (aim - halfBeam) * 1.6) * D2R));
-  return lightLux1m(light) * lightPower01(light) * beamFactor / (dM * dM);
+/* ---- light physics (shared engine: client/src/lightPhysics.ts) ----
+   E = lux@1m × output × beam(aim) × cos(incidence) × exp(−σd) ÷ d².
+   Output already carries dimmer % / flash 2^-stops and gel
+   transmission; lux@1m already carries modifier transmission.
+   Incidence is the angle between the subject's facing and the light
+   (3D, height included), softened by source-size wrap — so a rim
+   light behind the actor adds edge, not face lux, and a big softbox
+   close wraps around the cheek. Bare plan points (walls, floor)
+   have no facing, so they meter incident lux facing the source.
+   Negative fill is subtractive: it emits nothing and blocks a share
+   of ambient/bounce instead (see rigLuxAtSubject). */
+interface LightBreakdown extends IlluminanceBreakdown {
+  aimDeg: number; subtractive: boolean; sourceSizeM: number;
+  softness01: number; wrap01: number;
 }
-/** Scene brightness units for preview/score/exposure: lux ÷ 100. */
-function lightContribution(light: Item, subject: Item): number {
-  return lightLux(light, subject) / 100;
+function lightBreakdown(light: Item, subject: Item, scene?: SceneSettings): LightBreakdown {
+  const planFt = dist(light, subject);
+  const faceFt = subject.kind === "cast"
+    ? Math.min(effHeight(subject), 5.7) * 0.92 : 5.2;
+  const dzFt = (light.height || 6.4) - faceFt;
+  const dM = Math.max(0.3, ftToM(Math.hypot(planFt, dzFt)));
+  const aimDeg = Math.abs(angleDiff(bearing(light.x, light.y, subject.x, subject.y), light.rot));
+  let incidenceDeg: number | null = null;
+  if (subject.kind === "cast" && Number.isFinite(subject.rot)) {
+    const fx = Math.sin(subject.rot * D2R), fy = -Math.cos(subject.rot * D2R);
+    const vx = light.x - subject.x, vy = light.y - subject.y;
+    const len = Math.max(0.4, Math.hypot(vx, vy, dzFt));
+    const cosInc = clampN((fx * vx + fy * vy) / len, -1, 1);
+    incidenceDeg = Math.acos(cosInc) / D2R;
+  }
+  const mp = modifierPhysics(light.modifier);
+  const sigma = scene ? atmosphereSigma(scene.fog ?? 0, scene.rain ?? 0, scene.dust ?? 0) : 0;
+  const base = illuminance({
+    luxAt1m: lightLux1m(light), power01: lightPower01(light), distanceM: dM,
+    aimDeg, beamDeg: lightBeamDeg(light), modifierId: light.modifier,
+    incidenceDeg, sigma,
+  });
+  const subtractive = !!mp.subtractive;
+  return {
+    ...base, lux: subtractive ? 0 : base.lux,
+    incidentLux: subtractive ? 0 : base.incidentLux,
+    aimDeg, subtractive, sourceSizeM: mp.sourceSizeM,
+    softness01: mp.softness01, wrap01: wrapFactor(mp.sourceSizeM, dM),
+  };
+}
+/** Face lux from one light (cosine + wrap applied for cast subjects). */
+function lightLux(light: Item, subject: Item, scene?: SceneSettings): number {
+  return lightBreakdown(light, subject, scene).lux;
+}
+/** Incident lux at the subject position, meter facing the light. */
+function lightIncidentLux(light: Item, subject: Item, scene?: SceneSettings): number {
+  return lightBreakdown(light, subject, scene).incidentLux;
+}
+/** Ambient/sky fill floor (lux): time-of-day sky + house lights.
+    This is the fill that negative fill eats and shadows never go
+    below — real sets always have some bounce. */
+function ambientLux(scene: SceneSettings): number {
+  const exterior = envById(scene.environment).exterior;
+  const base = scene.timeOfDay === "Night" ? (exterior ? 8 : 6)
+    : scene.timeOfDay === "Dusk" ? (exterior ? 70 : 50)
+    : scene.timeOfDay === "Golden Hour" ? (exterior ? 260 : 120)
+    : (exterior ? 700 : 200);
+  return base + ambient01(scene) * 420;
+}
+const hourForScene = (scene: SceneSettings): number =>
+  scene.todHour ?? (scene.timeOfDay === "Night" ? 23
+    : scene.timeOfDay === "Dusk" ? 19
+    : scene.timeOfDay === "Golden Hour" ? 17.8 : 12);
+/** Sun/moon lux on the subject: clear-sky curve × the share reaching
+    the subject (sun-intensity slider; exterior assumes typical
+    shade/diffusion share, interior a window share) × cosine incidence
+    against the subject's facing. */
+function sunLuxAtSubject(scene: SceneSettings, subject?: Item | null): number {
+  const sun = sunAtHour(hourForScene(scene));
+  const exterior = envById(scene.environment).exterior;
+  const share = (scene.sunIntensity / 100) * (exterior ? 0.18 : 0.02);
+  let cosine = 0.8;
+  if (subject && subject.kind === "cast") {
+    const fx = Math.sin(subject.rot * D2R), fy = -Math.cos(subject.rot * D2R);
+    const sx = Math.sin(scene.sunDir * D2R), sy = -Math.cos(scene.sunDir * D2R);
+    const dot = clampN((fx * sx + fy * sy) * Math.cos(sun.elevationDeg * D2R), -1, 1);
+    cosine = cosineFactor(Math.acos(dot) / D2R, 0.35);
+  }
+  return sun.lux * share * cosine;
+}
+interface RigLux {
+  faceLux: number; continuousLux: number; flashLux: number;
+  keyLux: number; fillLux: number; ratio: KeyFill;
+  ambientLux: number; sunLux: number; blockedLux: number;
+  mixedKelvin: number; ev100: number;
+  perLight: { light: Item; breakdown: LightBreakdown }[];
+}
+/** Whole-rig physics at the subject: face lux split key side vs fill
+    side (the face split the camera sees), continuous vs flash for the
+    meter, ambient floor minus what negative fill blocks, sun, and the
+    lux-weighted mixed colour temperature. One source of truth for the
+    inspector, Lighting panel, score and exposure. */
+function rigLuxAtSubject(lights: Item[], subject: Item, scene: SceneSettings): RigLux {
+  const perLight = lights.map((light) => ({ light, breakdown: lightBreakdown(light, subject, scene) }));
+  const amb = ambientLux(scene);
+  const blockedShare = clampPhys01(perLight
+    .filter(({ breakdown }) => breakdown.subtractive)
+    .reduce((a, { light }) => a + (light.lightOff ? 0 : light.intensity / 100) * 0.6, 0));
+  const blockedLux = amb * blockedShare;
+  const sun = sunLuxAtSubject(scene, subject);
+  const fx = Math.sin(subject.rot * D2R), fy = -Math.cos(subject.rot * D2R);
+  const rx = Math.cos(subject.rot * D2R), ry = Math.sin(subject.rot * D2R);
+  void fx; void fy;
+  const sideOf = (x: number, y: number) =>
+    Math.sign((x - subject.x) * rx + (y - subject.y) * ry) || 1;
+  const strongest = perLight.length
+    ? perLight.reduce((a, b) => (b.breakdown.lux > a.breakdown.lux ? b : a))
+    : null;
+  const sunSide = sideOf(subject.x + Math.sin(scene.sunDir * D2R) * 10,
+    subject.y - Math.cos(scene.sunDir * D2R) * 10);
+  const keySide = strongest && strongest.breakdown.lux >= sun
+    ? sideOf(strongest.light.x, strongest.light.y) : sunSide;
+  let keyLux = sunSide === keySide ? sun : 0;
+  let fillLux = (sunSide === keySide ? 0 : sun) + amb - blockedLux;
+  let continuousLux = amb - blockedLux + sun;
+  let flashLux = 0;
+  for (const { light, breakdown } of perLight) {
+    if (breakdown.subtractive) continue;
+    if (sideOf(light.x, light.y) === keySide) keyLux += breakdown.lux;
+    else fillLux += breakdown.lux;
+    if (light.lightMode === "flash") flashLux += breakdown.lux;
+    else continuousLux += breakdown.lux;
+  }
+  const faceLux = continuousLux + flashLux;
+  const sunState = sunAtHour(hourForScene(scene));
+  return {
+    faceLux, continuousLux, flashLux, keyLux, fillLux,
+    ratio: keyFillRatio(keyLux, fillLux),
+    ambientLux: amb, sunLux: sun, blockedLux,
+    mixedKelvin: mixedKelvin([
+      ...perLight.filter(({ breakdown }) => breakdown.lux > 0)
+        .map(({ light, breakdown }) => ({ kelvin: effTempK(light), lux: breakdown.lux })),
+      { kelvin: sunState.kelvin, lux: sun },
+      { kelvin: scene.houseLights ? 3200 : 5600, lux: amb - blockedLux },
+    ]),
+    ev100: luxToEv100(Math.max(0.05, faceLux)),
+    perLight,
+  };
 }
 /* ---- microphone pickup simulation ----
    Conversational voice ≈ 70 dB SPL at 1 m (stated assumption). Pattern
@@ -2565,7 +2702,7 @@ const hashOf = (s: string) => [...s].reduce((a, ch) => (a * 31 + ch.charCodeAt(0
 /** Real-world height (ft) of an item. A user-edited height wins; the old
     generic 4 ft default is replaced by the object's actual height. */
 function effHeight(it: Item): number {
-  const L = it.label;
+  const L = it.label ?? "";
   if (it.kind === "cast") {
     if (L.includes("Child")) return 3.6;
     if (L === "Dog") return 1.7;
@@ -2829,57 +2966,105 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
     return [lx * c - ly * s, lx * s + ly * c];
   };
 
-  /* ---- lighting model (matches the plan) ---- */
-  const ambient = (night ? 0.2 : dusk ? 0.38 : golden ? 0.5 : 0.62)
-    + ambient01(scene) * 0.44
-    + (!night ? scene.sunIntensity / 100 * 0.18 : 0);
+  /* ---- lighting model: shared light-physics engine ----
+     Every surface samples the same physics as the meter: inverse-
+     square + beam + cosine incidence (when facing is known) +
+     atmosphere, ambient/sky floor minus negative-fill blocking,
+     sun/moon curve, lux-weighted mixed Kelvin. Display brightness is
+     a log (perceptual) mapping of face lux, like a camera's tone
+     curve — doubling lux is one stop, not twice as white. */
+  const ambLux = ambientLux(scene);
+  const ambient = clampN(0.18 + Math.log10(1 + ambLux / 40) * 0.34, 0.18, 0.92);
   const allLights = items.filter((i) => i.kind === "light");
   /* Solo: when any light is soloed, only soloed lights contribute. */
   const anySolo = allLights.some((l) => l.solo);
   const lights = anySolo ? allLights.filter((l) => l.solo) : allLights;
-  /** Light falling on a plan point: total, camera-space side, backlight
-      share, dominant temperature and world direction toward the lights. */
-  const lightAt = (x: number, y: number) => {
-    let total = 0, side = 0, back = 0, tempW = 0, dirX = 0, dirY = 0;
+  const sunState = sunAtHour(hourForScene(scene));
+  /** Light falling on a plan point: total (lux/100), camera-space side,
+      backlight share, mixed temperature, world direction toward the
+      lights, and key:fill contrast in stops. Pass facingRot for a
+      person so cosine incidence + face split apply. */
+  const lightAt = (x: number, y: number, facingRot?: number) => {
+    let total = 0, side = 0, back = 0, dirX = 0, dirY = 0;
     let tintR = 0, tintG = 0, tintB = 0, tintW = 0;
-    const probe = { x, y } as Item;
+    let keySideLux = 0, fillSideLux = 0, blockedShare = 0;
+    const probe = (facingRot != null
+      ? { x, y, kind: "cast", rot: facingRot, height: 5.7 }
+      : { x, y }) as Item;
+    const parts: { kelvin: number; lux: number }[] = [];
     for (const l of lights) {
-      const c = lightContribution(l, probe);
-      if (c <= 0.01) continue;
+      const bd = lightBreakdown(l, probe, scene);
+      if (bd.subtractive) {
+        if (!l.lightOff) blockedShare += (l.intensity / 100) * 0.6;
+        continue;
+      }
+      const c = bd.lux / 100;
+      if (c <= 0.005) continue;
       total += c;
       const lr = relOf(l.x, l.y), pr = relOf(x, y);
       const d = Math.max(1, dist(l, probe));
+      const sideSign = Math.sign(lr.right - pr.right) || 1;
       side += c * clampN((lr.right - pr.right) / d, -1, 1);
+      if (sideSign > 0) keySideLux += bd.lux; else fillSideLux += bd.lux;
       if (lr.depth > pr.depth + 1) back += c;
-      tempW += c * effTempK(l);
+      parts.push({ kelvin: effTempK(l), lux: bd.lux });
       const gel = gelById(l.gel);
-      if (gel) {
-        const w = c * (gel.creative ? 0.9 : 0.4);
+      if (gel && gel.creative) {
+        const w = c * 0.9;
         const [gr, gg, gb] = hexRgb(gel.color);
         tintR += w * gr; tintG += w * gg; tintB += w * gb; tintW += w;
+      } else {
+        /* White-balance deviation: how far this source sits from the
+           camera's 5600K, in mireds — warm/cool cast strength. */
+        const dev = clampN(Math.abs(1_000_000 / effTempK(l) - 178) / 150, 0, 1);
+        if (dev > 0.04) {
+          const w = c * dev * 0.55;
+          const [kr, kg, kb] = kelvinToRgb(effTempK(l));
+          tintR += w * kr; tintG += w * kg; tintB += w * kb; tintW += w;
+        }
       }
       dirX += c * (l.x - x) / d; dirY += c * (l.y - y) / d;
     }
-    if (!night && scene.sunIntensity > 0) {
-      const sun = scene.sunIntensity / 100 * (exterior ? 2.6 : 0.9);
+    /* Sun / moon through the same curve the meter uses. */
+    const sunLux = sunLuxAtSubject(scene, facingRot != null ? probe : null);
+    if (sunLux > 0.5) {
+      const sun = sunLux / 100;
       const [sx, sy] = localDir(scene.sunDir, 0, -1); // toward the sun
-      total += sun; tempW += sun * (golden ? 3800 : 5600);
+      total += sun;
+      parts.push({ kelvin: sunState.kelvin, lux: sunLux });
       dirX += sun * sx; dirY += sun * sy;
+      const sunSideSign = Math.sign(sx * right.x + sy * right.y) || 1;
       side += sun * clampN((sx * right.x + sy * right.y), -1, 1);
+      if (sunSideSign > 0) keySideLux += sunLux; else fillSideLux += sunLux;
       if (sx * fwd.x + sy * fwd.y > 0.3) back += sun * 0.8;
+      const dev = clampN(Math.abs(1_000_000 / sunState.kelvin - 178) / 150, 0, 1);
+      if (dev > 0.04) {
+        const w = sun * dev * 0.5;
+        const [kr, kg, kb] = kelvinToRgb(sunState.kelvin);
+        tintR += w * kr; tintG += w * kg; tintB += w * kb; tintW += w;
+      }
     }
+    const blockedLux = ambLux * clampPhys01(blockedShare);
+    const ambHere = Math.max(0, ambLux - blockedLux);
+    total += ambHere / 100;
+    parts.push({ kelvin: scene.houseLights ? 3200 : 5600, lux: ambHere });
     const dirLen = Math.hypot(dirX, dirY) || 1;
+    const totalLux = total * 100;
+    const keyLux = Math.max(keySideLux, fillSideLux);
+    const fillLux = Math.min(keySideLux, fillSideLux) + ambHere;
     return {
-      total, side: total > 0 ? side / total : 0,
+      total, totalLux, side: total > 0 ? side / total : 0,
       backShare: total > 0 ? back / total : 0,
-      tempK: total > 0 ? tempW / total : 5600,
+      tempK: mixedKelvin(parts),
       tint: tintW > 0 ? rgbCss(tintR / tintW, tintG / tintW, tintB / tintW) : null,
       tintShare: total > 0 ? clampN(tintW / total, 0, 1) : 0,
       dirX: dirX / dirLen, dirY: dirY / dirLen,
-      bright: clampN(ambient + total * 0.14, 0.3, 1.3),
+      contrastStops: Math.log2(Math.max(1, keyLux + ambHere) / Math.max(1, fillLux)),
+      blockedLux,
+      bright: clampN(0.32 + Math.log10(1 + totalLux / 45) * 0.52, 0.3, 1.28),
     };
   };
-  const keyLight = focus ? lightAt(focus.it.x, focus.it.y)
+  const keyLight = focus ? lightAt(focus.it.x, focus.it.y, focus.it.rot)
     : lightAt(cam?.x ?? 0, (cam?.y ?? 0) - 8);
   /** Shade a surface colour by its world normal under the key light. */
   const faceShade = (hex: string, nx: number, ny: number, nz: number, at?: { x: number; y: number }) => {
@@ -2895,8 +3080,9 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
     return shade(tinted, f);
   };
   const fogColor = night ? "#141b30" : golden ? "#e8b07a" : dusk ? "#6b5a86" : "#e9dfca";
+  const fogSigma = atmosphereSigma(scene.fog ?? 0, scene.rain ?? 0, scene.dust ?? 0);
   const fogMix = (hex: string, depth: number) =>
-    depth > 18 ? mixHex(hex, fogColor, clampN((depth - 18) / 90, 0, 0.4)) : hex;
+    mixHex(hex, fogColor, clampN((1 - transmittance(fogSigma + 0.0035, ftToM(Math.max(0, depth)))) * 0.9, 0, 0.6));
 
   /* ---- projected box with per-face shading + front-face detail ---- */
   type FaceName = "top" | "front" | "back" | "left" | "right";
@@ -3029,7 +3215,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
     const pants = ["#2e2a33", "#3a4250", "#5a4632", "#23262b", "#4c4438"][(hash >> 3) % 5]!;
     const iris = ["#3a2415", "#241610", "#4a2f1a", "#2e3a2a"][(hash >> 6) % 4]!;
     const lipC = mixHex(skin, "#a83e3a", 0.78);
-    const li = lightAt(it.x, it.y);
+    const li = lightAt(it.x, it.y, it.rot);
     const lit = (hex: string, extra = 1) => shade(
       li.tint
         ? mixHex(hex, li.tint, clampN(li.tintShare * clampN(li.total * 0.16, 0.1, 0.6), 0, 0.6))
@@ -3072,7 +3258,8 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
     const detail = size > 52, fine = size > 110;
     const rim = li.backShare > 0.25 || li.total > 1.6;
     const rimColor = li.tint ?? (li.tempK < 4500 ? "#ffd9a0" : "#d8e8ff");
-    const skinLit = lit(skin), skinShadow = lit(skin, 0.8), skinDeep = lit(skin, 0.64);
+    const split = clampN(li.contrastStops, 0, 4);
+    const skinLit = lit(skin), skinShadow = lit(skin, 0.82 - split * 0.055), skinDeep = lit(skin, 0.66 - split * 0.06);
     const hairLit = lit(hairC, 1.04), hairShadow = lit(hairC, 0.66), hairHi = lit(mixHex(hairC, "#8a6844", 0.45), 1.25);
     /* Beauty-light gradients, unique per person per frame. Soft radial skin
        falloff from the key side, glossy hair sheen, full-lip and blush
@@ -5182,24 +5369,60 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
     const uprightItems = placed.filter((p) => p.it.kind !== "road" && p.it.label !== "Rug")
       .sort((a, b) => Math.abs(a.depth - b.depth) > 0.4 ? b.depth - a.depth
         : kindRank(a.it.kind) - kindRank(b.it.kind));
+    /* Multi-light shadows: each strong source casts its own shadow —
+       direction/length from light height and position (ray through
+       the subject top), penumbra width from apparent source size,
+       darkness from that light's share of total lux. Ambient/sky
+       fill floors the darkness, so shadows are never pure black. */
     shadows = (
       <g>
         {uprightItems.map(({ it, depth }) => {
           if (it.kind === "wall" || it.kind === "backdrop") return null;
-          const li = lightAt(it.x, it.y);
           const hgt = effHeight(it);
-          const shLen = clampN(hgt * (night ? 0.32 : 0.5), 0.4, 5);
-          const sx = it.x - li.dirX * shLen, sy = it.y - li.dirY * shLen;
-          const c = P(sx, sy, 0.03);
+          const probe = { x: it.x, y: it.y } as Item;
+          const casters = lights
+            .map((l) => ({ l, lux: lightIncidentLux(l, probe, scene) }))
+            .filter(({ lux }) => lux > 12)
+            .sort((a, b) => b.lux - a.lux).slice(0, 3);
+          const sunLux = sunLuxAtSubject(scene, null);
+          const totalLux = casters.reduce((a, c) => a + c.lux, 0) + sunLux + ambLux;
           const rPx = pxPerFt(Math.max(1, depth));
-          const rx = Math.max(6, rPx * Math.max(it.w, 1.3) * 0.52);
-          const ry = Math.max(2.5, rx * 0.24 * Math.abs(Math.cos(pitch)) + 1.5);
+          const baseRx = Math.max(6, rPx * Math.max(it.w, 1.3) * 0.52);
+          const baseRy = Math.max(2.5, baseRx * 0.24 * Math.abs(Math.cos(pitch)) + 1.5);
+          const ellipses: ReactNode[] = [];
+          const castShadow = (key: string, lx: number, ly: number, lh: number,
+            sourceSizeM: number, lux: number) => {
+            const sh = shadowGeometry({
+              lightX: lx, lightY: ly, lightHeightFt: lh,
+              subjectX: it.x, subjectY: it.y, subjectHeightFt: hgt,
+              sourceSizeM, luxShare01: lux / Math.max(1, totalLux),
+            });
+            const c = P(it.x + sh.dxFt * 0.55, it.y + sh.dyFt * 0.55, 0.03);
+            const penPx = sh.penumbraFt * rPx;
+            const dark = clampN(0.34 * sh.darkness01 + 0.05, 0.04, 0.42);
+            ellipses.push(
+              <g key={key}>
+                <ellipse cx={c.x} cy={c.y} rx={baseRx + penPx * 0.9}
+                  ry={baseRy + penPx * 0.32} fill="#140e04"
+                  opacity={dark * (0.35 + sh.softness01 * 0.3)} />
+                <ellipse cx={c.x} cy={c.y} rx={baseRx + penPx * 0.25}
+                  ry={baseRy + penPx * 0.1} fill="#140e04"
+                  opacity={dark * (1 - sh.softness01 * 0.45)} />
+              </g>);
+          };
+          casters.forEach(({ l, lux }) => castShadow(
+            `sh${it.id}-${l.id}`, l.x, l.y, l.height || 6.4,
+            modifierPhysics(l.modifier).sourceSizeM, lux));
+          if (sunLux > 60 && sunState.elevationDeg > 1) {
+            const sx = Math.sin(scene.sunDir * D2R), sy = -Math.cos(scene.sunDir * D2R);
+            castShadow(`sh${it.id}-sun`, it.x + sx * 30, it.y + sy * 30,
+              Math.tan(sunState.elevationDeg * D2R) * 30, 0.53, sunLux);
+          }
           return (
             <g key={`sh${it.id}`}>
-              <ellipse cx={c.x} cy={c.y} rx={rx} ry={ry} fill="#140e04"
-                opacity={clampN(0.16 + li.total * 0.05, 0.14, 0.4)} />
+              {ellipses}
               <ellipse cx={P(it.x, it.y, 0.03).x} cy={P(it.x, it.y, 0.03).y}
-                rx={rx * 0.72} ry={ry * 0.8} fill="#140e04" opacity="0.3" />
+                rx={baseRx * 0.72} ry={baseRy * 0.8} fill="#140e04" opacity="0.28" />
             </g>
           );
         })}
@@ -5213,7 +5436,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
             ? clampN((cam.focal ** 2 / (ap * Math.max(900, focusD * 304.8)))
               * Math.abs(1 - focusD / Math.max(0.8, depth)) * 10, 0, 5.5)
             : 0;
-          const haze = clampN((depth - 20) / 110, 0, 0.34);
+          const haze = clampN((1 - transmittance(fogSigma + 0.002, ftToM(Math.max(0, depth)))) * 0.85, 0, 0.5);
           const c = P(it.x, it.y, baseZ(it, items) + effHeight(it) / 2);
           const rPx = pxPerFt(Math.max(1, depth));
           /* Forearms resting on this table re-draw over its top, so hands
@@ -5305,13 +5528,20 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
       {upright}
       {/* exposure + white-balance grade, from aperture / ISO / shutter */}
       {cam && exp > 0.15 && <rect width={W} height={H} fill="#fff8ec"
-        opacity={clampN(exp * 0.05, 0, 0.22)} pointerEvents="none" />}
+        opacity={clampN(exp * 0.05, 0, 0.22)} pointerEvents="none"
+        style={{ transition: "opacity 160ms linear" }} />}
       {cam && exp < -0.15 && <rect width={W} height={H} fill="#060a18"
-        opacity={clampN(-exp * 0.08, 0, 0.34)} pointerEvents="none" />}
-      {cam && keyLight.total > 0.4 && keyLight.tempK < 4000 && (
-        <rect width={W} height={H} fill="#ff9a3c" opacity="0.07" pointerEvents="none" />)}
-      {cam && keyLight.total > 0.4 && keyLight.tempK > 6600 && (
-        <rect width={W} height={H} fill="#7ab2ff" opacity="0.06" pointerEvents="none" />)}
+        opacity={clampN(-exp * 0.08, 0, 0.34)} pointerEvents="none"
+        style={{ transition: "opacity 160ms linear" }} />}
+      {cam && keyLight.total > 0.4 && (() => {
+        /* Mixed-light white balance: cast strength from mired distance
+           to the camera's 5600K, hue from the Planckian locus. */
+        const dev = clampN(Math.abs(1_000_000 / keyLight.tempK - 178) / 160, 0, 1);
+        return dev > 0.05 ? (
+          <rect width={W} height={H} fill={tempColor(keyLight.tempK)}
+            opacity={dev * 0.1} pointerEvents="none"
+            style={{ transition: "opacity 160ms linear" }} />) : null;
+      })()}
       {cam && keyLight.tint && keyLight.total > 0.25 && (
         <rect width={W} height={H} fill={keyLight.tint}
           opacity={clampN(keyLight.tintShare * 0.16, 0.02, 0.16)} pointerEvents="none" />)}
@@ -5319,6 +5549,33 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
       {/* cinematic look grade */}
       {cam && cineLook && <rect width={W} height={H} fill={cineLook.tint}
         opacity={cineLook.tintOpacity} pointerEvents="none" />}
+      {/* volumetric beams: haze scattering ∝ light intensity × density,
+          attenuated along the path — beams appear only with fog/dust */}
+      {cam && ((scene.fog ?? 0) > 2 || (scene.dust ?? 0) > 8) && focus && (
+        <g pointerEvents="none" style={{ mixBlendMode: "screen" }}>
+          {lights.map((l) => {
+            const rel = relOf(l.x, l.y);
+            if (rel.depth < 0.5) return null;
+            const bd = lightBreakdown(l, focus.it, scene);
+            const beam01 = volumetricBeam01(bd.incidentLux,
+              Math.max(scene.fog ?? 0, (scene.dust ?? 0) * 0.55), bd.distanceM);
+            if (beam01 < 0.03) return null;
+            const a = P(l.x, l.y, l.height || 6.4);
+            const b = P(focus.it.x, focus.it.y, Math.min(effHeight(focus.it), 5.7) * 0.8);
+            const spread = 14 + Math.tan(lightBeamDeg(l) / 2 * D2R) * 46;
+            const dx = b.x - a.x, dy = b.y - a.y;
+            const len = Math.hypot(dx, dy) || 1;
+            const nx = -dy / len, ny = dx / len;
+            const gel = gelById(l.gel);
+            return (
+              <polygon key={`beam-${l.id}`}
+                points={`${a.x},${a.y} ${b.x + nx * spread},${b.y + ny * spread} ${b.x - nx * spread},${b.y - ny * spread}`}
+                fill={gel ? gel.color : tempColor(effTempK(l))}
+                opacity={beam01 * 0.34}
+                style={{ transition: "opacity 160ms linear" }} />
+            );
+          })}
+        </g>)}
       {/* atmosphere: fog / haze, rain, dust — driven by the Studio tab */}
       {cam && (scene.fog ?? 0) > 2 && (<g pointerEvents="none">
         <rect width={W} height={H} fill={night ? "#aebfd8" : "#f2ead8"}
@@ -5328,14 +5585,17 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
       </g>)}
       {cam && (scene.rain ?? 0) > 2 && (
         <g pointerEvents="none" stroke="#d6e6ff" strokeLinecap="round"
-          opacity={0.25 + (scene.rain ?? 0) / 100 * 0.55}>
+          opacity={(0.25 + (scene.rain ?? 0) / 100 * 0.55)
+            * clampN(0.45 + Math.log10(1 + keyLight.totalLux / 120) * 0.5, 0.45, 1.15)}>
           {Array.from({ length: Math.round((scene.rain ?? 0) * 1.1) }, (_, i) => {
             const x = (i * 67) % (W + 40) - 20, y = (i * 43) % H;
             return <line key={i} x1={x} y1={y} x2={x - 5} y2={y + 15 + (i % 4) * 4} strokeWidth={i % 5 === 0 ? 1.8 : 1.1} />;
           })}
         </g>)}
       {cam && (scene.dust ?? 0) > 2 && (
-        <g pointerEvents="none" fill="#ffe9b8" opacity={0.2 + (scene.dust ?? 0) / 100 * 0.5}>
+        <g pointerEvents="none" fill="#ffe9b8"
+          opacity={(0.2 + (scene.dust ?? 0) / 100 * 0.5)
+            * clampN(0.4 + Math.log10(1 + keyLight.totalLux / 100) * 0.55, 0.4, 1.2)}>
           {Array.from({ length: Math.round((scene.dust ?? 0) * 0.9) }, (_, i) => (
             <circle key={i} cx={(i * 89) % W} cy={(i * 53) % H} r={i % 6 === 0 ? 2.2 : 1.2} />
           ))}
@@ -5440,8 +5700,8 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
 
 
 /* ---------------- plan item shapes ---------------- */
-function ItemShape({ it, selected, showCones, dimmed = false }:
-  { it: Item; selected: boolean; showCones: boolean; dimmed?: boolean }) {
+function ItemShape({ it, selected, showCones, dimmed = false, fogPct = 0 }:
+  { it: Item; selected: boolean; showCones: boolean; dimmed?: boolean; fogPct?: number }) {
   const ink = "#38312a";
   const hw = Math.max(it.w, 1.8) / 2, hh = Math.max(it.h, 1.8) / 2;
   return (
@@ -5466,19 +5726,33 @@ function ItemShape({ it, selected, showCones, dimmed = false }:
       {showCones && it.kind === "light" && (() => {
         const gel = gelById(it.gel);
         const eff01 = dimmed ? 0 : lightPower01(it);
+        const subtractive = !!modifierPhysics(it.modifier).subtractive;
         const half = Math.min(80, lightBeamDeg(it) / 2) * D2R;
-        const len = 7 + Math.min(9, Math.sqrt(lightLux1m(it)) / 22) * (0.35 + eff01 * 0.77);
+        /* Cone reach = distance where inverse-square falloff drops to
+           ≈40 lux (dim practical level): d = sqrt(lux@1m × output / 40).
+           Dimming or gelling visibly shortens the throw; haze makes
+           the beam itself brighter (volumetric scattering). */
+        const reachM = Math.sqrt(Math.max(0, lightLux1m(it) * eff01) / 40);
+        const len = subtractive ? 6 : clampN(mToFt(reachM), 3.2, 19);
         const ex = Math.sin(half) * len, ey = -Math.cos(half) * len;
+        const beam01 = volumetricBeam01(lightLux1m(it) * eff01 / 9, fogPct, 3);
+        const coneColor = subtractive ? "#241d16"
+          : gel ? gel.color : tempColor(effTempK(it));
         return (
-        <g pointerEvents="none" opacity={eff01 <= 0 ? 0.07 : 0.3 + eff01 * 0.7}>
+        <g pointerEvents="none"
+          opacity={subtractive ? 0.5 : eff01 <= 0 ? 0.07 : 0.3 + eff01 * 0.7}
+          style={{ transition: "opacity 140ms linear" }}>
           <path d={`M 0 0 L ${-ex} ${ey} Q 0 ${-len * 1.06} ${ex} ${ey} Z`}
-            fill={gel ? gel.color : tempCone(effTempK(it))}
-            opacity={gel ? (gel.creative ? 0.34 : 0.22) : 1} />
+            fill={subtractive || gel ? coneColor : tempCone(effTempK(it))}
+            opacity={subtractive ? 0.16 : gel ? (gel.creative ? 0.34 : 0.22) : 1} />
+          {!subtractive && beam01 > 0.03 && (
+            <path d={`M 0 0 L ${-ex * 0.72} ${ey * 0.86} Q 0 ${-len * 0.92} ${ex * 0.72} ${ey * 0.86} Z`}
+              fill={coneColor} opacity={beam01 * 0.4} />)}
           <circle r={1.6 + eff01 * 2.2}
-            fill={gel ? gel.color : effTempK(it) > 6200 ? "url(#glow-cool)" : "url(#glow-warm)"}
-            opacity={eff01 <= 0 ? 0.05 : gel ? 0.3 : 0.2 + eff01 * 0.55} />
-          <line x1="0" y1="0" x2={-ex} y2={ey} stroke={gel ? gel.color : "#d97706"} strokeOpacity="0.45" strokeWidth="0.06" />
-          <line x1="0" y1="0" x2={ex} y2={ey} stroke={gel ? gel.color : "#d97706"} strokeOpacity="0.45" strokeWidth="0.06" />
+            fill={subtractive ? "#3a342c" : gel ? gel.color : effTempK(it) > 6200 ? "url(#glow-cool)" : "url(#glow-warm)"}
+            opacity={subtractive ? 0.35 : eff01 <= 0 ? 0.05 : gel ? 0.3 : 0.2 + eff01 * 0.55} />
+          <line x1="0" y1="0" x2={-ex} y2={ey} stroke={coneColor} strokeOpacity="0.45" strokeWidth="0.06" />
+          <line x1="0" y1="0" x2={ex} y2={ey} stroke={coneColor} strokeOpacity="0.45" strokeWidth="0.06" />
         </g>
         );
       })()}
@@ -6300,9 +6574,18 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds,
       const glow = gelById(it.gel)?.color ?? tempColor(effTempK(it));
       const eff01 = (items.some((o) => o.kind === "light" && o.solo) && !it.solo)
         ? 0 : lightPower01(it);
+      const subtractive = !!modifierPhysics(it.modifier).subtractive;
+      /* Cone spread = real beam angle; reach = inverse-square distance
+         to ≈40 lux; haze scattering brightens the beam volume. */
+      const reachFt = clampN(mToFt(Math.sqrt(Math.max(0, lightLux1m(it) * eff01) / 40)), 3.2, 17);
+      const beam01 = volumetricBeam01(lightLux1m(it) * eff01 / 9,
+        Math.max(scene.fog ?? 0, (scene.dust ?? 0) * 0.55), 3);
       return (
         <g key={it.id}>
-          {eff01 > 0 && cone(it, lh, 9.5, 27, glow, 0.05 + eff01 * 0.2)}
+          {eff01 > 0 && cone(it, lh, subtractive ? 6 : reachFt,
+            Math.min(72, lightBeamDeg(it) / 2),
+            subtractive ? "#241d16" : glow,
+            subtractive ? 0.14 : 0.05 + eff01 * 0.16 + beam01 * 0.22)}
           <line x1={base.sx} y1={base.sy} x2={head.sx} y2={head.sy} stroke="#3a342c" strokeWidth="3.4" strokeLinecap="round" />
           <circle cx={head.sx} cy={head.sy} r={Math.max(13, scale * 0.85)} fill={glow} opacity={eff01 <= 0 ? 0.06 : 0.32} />
           <circle cx={head.sx} cy={head.sy} r={Math.max(7, scale * 0.44)} fill={glow} stroke="#b45309" strokeWidth="2" opacity={eff01 <= 0 ? 0.35 : 1} />
@@ -6473,16 +6756,18 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds,
     else if (g.axis === "y") onMoveItem(g.id, g.origX, g.origY + t);
     else onMoveItem(g.id, g.origX, g.origY, clampN(g.origH + t, 0.5, 20));
   };
-  /* Histogram estimate from the rig: ambient + sun + light contributions
-     set the mean, contrast between sources sets the spread. */
+  /* Histogram estimate from the rig physics: face EV sets the mean
+     (each stop shifts the histogram one step), key:fill contrast in
+     stops sets the spread — dragging a light closer visibly pushes
+     the histogram right by the inverse-square stops gained. */
   const hist = (() => {
-    const sun = scene.timeOfDay === "Night" ? 0 : scene.sunIntensity / 100;
-    const contribs = items.filter((i) => i.kind === "light")
-      .map((l) => (subj3d ? lightLux(l, subj3d) / 1400 : lightPower01(l) * 0.4));
-    const mean = clampN(0.14 + ambient01(scene) * 0.34 + sun * 0.2
-      + Math.min(0.42, contribs.reduce((a, c) => a + c, 0) / 5), 0.05, 0.95);
-    const spread = clampN(0.1 + (contribs.length > 1
-      ? (Math.max(...contribs) - Math.min(...contribs)) / 6 : 0.05), 0.09, 0.3);
+    const rig = subj3d
+      ? rigLuxAtSubject(items.filter((i) => i.kind === "light"
+          && !(items.some((o) => o.kind === "light" && o.solo) && !i.solo)), subj3d, scene)
+      : null;
+    const ev = rig?.ev100 ?? luxToEv100(ambientLux(scene));
+    const mean = clampN(0.5 + (ev - 8) * 0.085, 0.05, 0.95);
+    const spread = clampN(0.09 + (rig?.ratio.stops ?? 1) * 0.045, 0.09, 0.3);
     const bins = Array.from({ length: 18 }, (_, i) => {
       const x = i / 17;
       return Math.exp(-((x - mean) ** 2) / (2 * spread * spread))
@@ -6642,6 +6927,37 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds,
             stroke={l.color} strokeWidth={l.selected ? 2.2 : 1.4}
             strokeDasharray="7 6" opacity={l.opacity} pointerEvents="none" />
         ))}
+        {/* floor shadows: one per strong light, geometry + penumbra
+            from the physics engine, darkness from lux share */}
+        {sorted.filter((it) => it.kind === "cast" || it.kind === "set" || it.kind === "grip")
+          .flatMap((it) => {
+            const probe = { x: it.x, y: it.y } as Item;
+            const casters = items.filter((i) => i.kind === "light"
+              && !(items.some((o) => o.kind === "light" && o.solo) && !i.solo))
+              .map((l) => ({ l, lux: lightIncidentLux(l, probe, scene) }))
+              .filter(({ lux }) => lux > 15)
+              .sort((a, b) => b.lux - a.lux).slice(0, 3);
+            const totalLux = casters.reduce((a, c) => a + c.lux, 0) + ambientLux(scene);
+            return casters.map(({ l, lux }) => {
+              const sh = shadowGeometry({
+                lightX: l.x, lightY: l.y, lightHeightFt: l.height || 6.4,
+                subjectX: it.x, subjectY: it.y,
+                subjectHeightFt: Math.max(0.6, effHeight(it)),
+                sourceSizeM: modifierPhysics(l.modifier).sourceSizeM,
+                luxShare01: lux / Math.max(1, totalLux),
+              });
+              const a = proj(it.x, it.y, 0.03);
+              const b = proj(it.x + sh.dxFt, it.y + sh.dyFt, 0.03);
+              const wdt = Math.max(5, scale * Math.max(it.w, 1.2) * (0.5 + sh.softness01 * 0.45));
+              return (
+                <line key={`fshadow-${it.id}-${l.id}`} x1={a.sx} y1={a.sy}
+                  x2={b.sx} y2={b.sy} stroke="#140e04" strokeLinecap="round"
+                  strokeWidth={wdt}
+                  opacity={clampN(0.3 * sh.darkness01, 0.03, 0.3) * (1 - sh.softness01 * 0.4)}
+                  pointerEvents="none" />
+              );
+            });
+          })}
         {sorted.map(renderItem)}
         {ambient01(scene) > 0 && (
           <rect width={W} height={H} fill="#fff3d6" opacity={ambient01(scene) * 0.13} pointerEvents="none" />
@@ -6993,7 +7309,7 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIdx, setSearchIdx] = useState(0);
-  const [navScrolled, setNavScrolled] = useState(false);
+  const [, setNavScrolled] = useState(false);
   const [renameOpenId, setRenameOpenId] = useState<number | null>(null);
   const [shootDays, setShootDays] = useState(3);
   const [cmpA, setCmpA] = useState({ bodyId: "canon-r5", lensId: "canon-rf24-105", focal: 50 });
@@ -7046,6 +7362,8 @@ export function App() {
   const [presentAuto, setPresentAuto] = useState(true);
   const [presentNotes, setPresentNotes] = useState(false);
   const [moveLabel, setMoveLabel] = useState("");
+  const [moveKind, setMoveKind] = useState<MoveKind | null>(null);
+  const [moveNonce, setMoveNonce] = useState(0);
   const [aiGoal, setAiGoal] = useState<"portrait" | "podcast" | "product">("portrait");
   const [aiNote, setAiNote] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
@@ -7117,7 +7435,7 @@ export function App() {
 
 
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || viewport === "3d") return;
     let raf = 0; let last: number | null = null;
     const tick = (now: number) => {
       const dt = last === null ? 0 : Math.min(0.08, Math.max(0, (now - last) / 1000)); last = now;
@@ -7130,7 +7448,7 @@ export function App() {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing, scene.length, loop]);
+  }, [playing, scene.length, loop, viewport]);
 
   const flashTimerRef = useRef(0);
   const flash = (msg: string) => {
@@ -8024,16 +8342,71 @@ export function App() {
   };
   const flashLightCap = (action: string) =>
     flash(`Placed lights ${lights.length}/8 — remove a light before ${action}.`);
-  const lightAtSubject = useMemo(() => subject
-    ? activeLights.reduce((sum, l) => sum + lightContribution(l, subject), 0)
-      + (scene.timeOfDay === "Day" ? scene.sunIntensity / 8 : scene.timeOfDay === "Night" ? 0.4 : 3)
-      + ambient01(scene) * 5
-    : 0, [subject, activeLights, scene.timeOfDay, scene.sunIntensity, scene.houseLights, scene.ambient]);
-  const exposureStops = (cam: Item) => {
-    const evSetting = Math.log2((cam.aperture ** 2) * cam.shutter) - Math.log2(cam.iso / 100);
-    const evScene = Math.log2(Math.max(0.05, lightAtSubject) * 22);
-    return Math.round((evScene - evSetting) * 10) / 10;
-  };
+  /* Whole-rig light physics at the subject — face lux, key:fill split,
+     continuous vs flash, mixed Kelvin, EV. Inspector, meter, score and
+     Lighting panel all read this one summary. */
+  const rigAtSubject = useMemo(() => subject
+    ? rigLuxAtSubject(activeLights, subject, scene) : null,
+    [subject, activeLights, scene]);
+  /* Real-time WebGL set (Three.js / R3F): same doc model + physics.
+     Each light's candela intensity, beam angle, penumbra and colour are
+     derived here from the shared engine, so the 3D illumination, Plan
+     cones, Frame grade and meter always agree. */
+  const studio3d = useMemo(() => {
+    const env = envById(scene.environment);
+    const subj = renderedItems.find((i) => i.kind === "cast") ?? null;
+    const activeIds = new Set(activeLights.map((l) => l.id));
+    const items3d: Item3D[] = renderedItems.map((it) => ({
+      id: it.id, kind: it.kind, label: it.label, x: it.x, y: it.y,
+      rot: it.rot, w: it.w, h: it.h, color: it.color,
+      heightFt: it.kind === "light" ? (it.height || 6.4)
+        : it.kind === "wall" ? scene.roomH : effHeight(it),
+      focal: it.focal, modifier: it.modifier,
+      skinTone: it.skinTone, hairColor: it.hairColor,
+      outfitColor: it.outfitColor, pose: it.pose,
+    }));
+    const lightFx: Record<string, LightFx3D> = {};
+    for (const l of renderedItems.filter((i) => i.kind === "light")) {
+      const gel = gelById(l.gel);
+      const mp = modifierPhysics(l.modifier);
+      const bd = subj ? lightBreakdown(l, subj, scene) : null;
+      lightFx[l.id] = {
+        color: gel?.creative ? gel.color : tempColor(effTempK(l)),
+        beamDeg: lightBeamDeg(l),
+        lux1mEff: activeIds.has(l.id) ? lightLux1m(l) * lightPower01(l) : 0,
+        penumbra: mp.softness01,
+        negative: !!mp.subtractive,
+        off: !activeIds.has(l.id) || !!l.lightOff,
+        luxAtSubject: bd?.lux ?? 0,
+        distToSubjectM: subj ? ftToM(dist(l, subj)) : 2,
+      };
+    }
+    const sun = sunAtHour(hourForScene(scene));
+    const scene3d: Scene3D = {
+      roomL: scene.roomL, roomW: scene.roomW, roomH: scene.roomH,
+      environment: scene.environment, exterior: env.exterior,
+      envLabel: env.label, sky: env.sky[0], ground: env.ground[0],
+      wallColor: scene.wallColor,
+      fog: scene.fog ?? 0, rain: scene.rain ?? 0, dust: scene.dust ?? 0,
+      sunDir: scene.sunDir, sunKelvinColor: tempColor(sun.kelvin),
+      sunLux: sunLuxAtSubject(scene, subject),
+      sunElevationDeg: sun.elevationDeg,
+      ambientLux: rigAtSubject
+        ? Math.max(0, rigAtSubject.ambientLux - rigAtSubject.blockedLux)
+        : ambientLux(scene),
+    };
+    return { items3d, lightFx, scene3d };
+  }, [renderedItems, scene, activeLights, subject, rigAtSubject]);
+  /** Exposure meter: EV = log2(lux/2.5) against aperture/ISO/shutter,
+      with flash separated — shutter moves continuous exposure only
+      (below 1/200 sync), flash is set by aperture/ISO/power/distance. */
+  const exposureDetail = (cam: Item) => exposureFromLux({
+    continuousLux: rigAtSubject?.continuousLux ?? 0,
+    flashLux: rigAtSubject?.flashLux ?? 0,
+    aperture: cam.aperture, iso: cam.iso, shutterDenom: cam.shutter,
+  });
+  const exposureStops = (cam: Item) =>
+    Math.round(exposureDetail(cam).stops * 10) / 10;
   /* Chapter 1 echo estimate: RT60 = 0.161 × room volume / total absorption (SI). */
   const acoustics = useMemo(() => {
     const L = ftToM(scene.roomL), W = ftToM(scene.roomW), H = ftToM(scene.roomH);
@@ -8177,16 +8550,20 @@ export function App() {
   const anglesCovered = useMemo(() => cameras.filter((c) => cast.some((p) => inFrame(c, p))).length, [cameras, cast]);
   const lightingScore = useMemo(() => {
     const on = activeLights.filter((l) => lightPower01(l) > 0);
-    if (!on.length) return 16;
-    const bright = clampN(100 - Math.abs(Math.log2(Math.max(0.15, lightAtSubject) / 7)) * 26, 8, 100);
-    const powers = on.map((l) => (subject ? Math.max(1, lightLux(l, subject)) : Math.max(1, l.power * lightPower01(l))));
-    const ratio = Math.max(...powers) / Math.max(1, Math.min(...powers));
-    const balance = clampN(106 - ratio * 9, 32, 100);
-    const aim = cast.length
+    if (!on.length && !rigAtSubject) return 16;
+    /* Brightness: face EV in a camera-usable range (EV 6.5–11 at
+       ISO 100 covers dim practicals to bright exterior shade). */
+    const ev = rigAtSubject?.ev100 ?? 4;
+    const bright = clampN(100 - Math.max(0, 6.5 - ev) * 14 - Math.max(0, ev - 11) * 10, 8, 100);
+    /* Balance: key:fill face split, best around 2 stops (4:1). */
+    const ratioStops = rigAtSubject?.ratio.stops ?? 0;
+    const balance = clampN(100 - Math.max(0, ratioStops - 2.2) * 16
+      - Math.max(0, 0.6 - ratioStops) * 14, 30, 100);
+    const aim = cast.length && on.length
       ? on.filter((l) => cast.some((c) => Math.abs(angleDiff(bearing(l.x, l.y, c.x, c.y), l.rot)) < 50)).length / on.length
       : 0.5;
     return Math.round(clampN(bright * 0.45 + balance * 0.3 + aim * 100 * 0.25, 5, 99));
-  }, [activeLights, lightAtSubject, subject, cast]);
+  }, [activeLights, rigAtSubject, cast]);
   const budgetUsed = equipTotals.buy + equipTotals.rent;
   const budgetPct = scene.budget > 0 ? Math.round((budgetUsed / scene.budget) * 100) : 0;
   const shotCount = shots.length || cameras.length;
@@ -8614,7 +8991,8 @@ export function App() {
       },
     }));
     setVfCamId(cam.id); setSelectedId(cam.id);
-    setMoveLabel(label); setTime(0); setLoop(true); setPlaying(true); setTimelineOpen(true);
+    setMoveLabel(label); setMoveKind(kind); setMoveNonce((n) => n + 1);
+    setTime(0); setLoop(true); setPlaying(true); setTimelineOpen(true);
     flash(`${label} — rolling. Watch the preview, plan and timecode move together.`);
   };
 
@@ -8666,9 +9044,9 @@ export function App() {
       const cur = items.find((i) => i.id === t.id);
       return [t.id, cur ? { x: cur.x, y: cur.y, rot: cur.rot } : { x: t.x, y: t.y + 5, rot: t.rot }];
     }));
-    const predicted = targets.reduce((sum, l) => sum + lightContribution(l, { ...focus, x: cx, y: cy }), 0);
+    const predicted = rigLuxAtSubject(targets, { ...focus, x: cx, y: cy }, scene);
     setAiGoal(goal); setAiBusy(true);
-    setAiNote(`${plan.why} Predicted brightness at the subject ≈ ${predicted.toFixed(1)} units (inverse-square estimate).`);
+    setAiNote(`${plan.why} Predicted at the face ≈ ${Math.round(predicted.faceLux).toLocaleString("en-IN")} lux (EV ${predicted.ev100.toFixed(1)} at ISO 100), key:fill ${predicted.ratio.label} — inverse-square + cosine estimate.`);
     let t0: number | null = null;
     const dur = 1150;
     const step = (now: number) => {
@@ -8896,11 +9274,10 @@ export function App() {
     if (shots.length === 0 && cameras.length) out.push({ level: "warn", text: "Shot list is empty — add shots from the Shot List tab." });
     const ls = items.filter((i) => i.kind === "light" && lightPower01(i) > 0
       && !(items.some((o) => o.kind === "light" && o.solo) && !i.solo));
-    if (ls.length >= 2 && cast.length) {
-      const luxes = ls.map((l) => Math.max(1, lightLux(l, cast[0]!)));
-      const ratio = Math.max(...luxes) / Math.min(...luxes);
-      if (ratio > 4) out.push({ level: "warn", text: `Unbalanced lighting: strongest light puts ${ratio.toFixed(0)}× the lux of the weakest on ${cast[0]!.label}, past the 4:1 threshold. Raise fill or dim the key unless you want hard split lighting.` });
-      else out.push({ level: "ok", text: `Lighting balance ${ratio.toFixed(1)}:1 in lux on ${cast[0]!.label} across ${ls.length} lights (${Math.round(luxes.reduce((a, b) => a + b, 0)).toLocaleString("en-IN")} lux total).` });
+    if (ls.length >= 1 && cast.length) {
+      const rig = rigLuxAtSubject(ls, cast[0]!, scene);
+      if (rig.ratio.ratio > 9) out.push({ level: "warn", text: `Key:fill ${rig.ratio.label} on ${cast[0]!.label} — ${rig.ratio.verdict}. Raise fill/bounce or dim the key unless low-key is the intent.` });
+      else out.push({ level: "ok", text: `Key:fill ${rig.ratio.label} on ${cast[0]!.label} (${rig.ratio.verdict}) · ${Math.round(rig.faceLux).toLocaleString("en-IN")} lux on the face, EV ${rig.ev100.toFixed(1)}, mixed ≈${rig.mixedKelvin.toLocaleString("en-IN")}K.` });
     }
     items.filter((i) => i.kind === "mic").forEach((m) => {
       if (cast.length) {
@@ -9453,7 +9830,7 @@ export function App() {
             ["How do camera bodies and lenses work?",
              `Select a camera on the plan, then choose from ${BODIES.length} real bodies and ${LENSES.length} attachable lenses in the dropdowns. Mount compatibility and crop are checked, and field of view is computed from sensor width and focal length — change the focal length and the frame re-composes instantly (FR-04).`],
             ["What do the lighting presets and score mean?",
-             "Rembrandt, butterfly, loop, split and three-point presets place key, fill and rim lights around the subject. Each light's power, angle and colour temperature feed an inverse-square brightness estimate; the lighting score warns when the strongest-to-weakest ratio passes 4:1 (FR-03). As a Next Level extension beyond Chapter 1, the Lighting panel adds lights by modifier (softbox, beauty dish, stripbox, octabox, umbrella, Fresnel, RGB tube, snoot, flags, diffusion, bounce), fits CTO/CTB and creative gels, sets power in stops, solos or mutes lights, and keeps two setups in A/B slots; the Scene panel blocks actors (dialogue, over-shoulder, entrance, interview) and the Looks panel applies cinematic presets or your saved looks. The centre viewport switches between Plan, 3D (gizmo + aim lines + insets) and Frame (2.39:1 guides, ECU–EWS) — labelled Future Scope, so the Chapter 1 core stays exactly as written."],
+             "Rembrandt, butterfly, loop, split and three-point presets place key, fill and rim lights around the subject. Each light's model lux @1m, modifier, power, aim, distance and colour temperature feed a light-physics estimate — inverse-square falloff, beam profile, cosine incidence on the face, gel mired shift + transmission, sun/moon curve and atmosphere — with a key:fill ratio, mixed Kelvin and EV meter readout (FR-03). As a Next Level extension beyond Chapter 1, the Lighting panel adds lights by modifier (softbox, beauty dish, stripbox, octabox, umbrella, Fresnel, RGB tube, snoot, flags, diffusion, bounce), fits CTO/CTB and creative gels, sets power in stops, solos or mutes lights, and keeps two setups in A/B slots; the Scene panel blocks actors (dialogue, over-shoulder, entrance, interview) and the Looks panel applies cinematic presets or your saved looks. The centre viewport switches between Plan, 3D (gizmo + aim lines + insets) and Frame (2.39:1 guides, ECU–EWS) — labelled Future Scope, so the Chapter 1 core stays exactly as written."],
             ["What is the podcast echo score?",
              "StudioSim estimates reverberation time (RT60) from room volume and surface absorption using the Sabine formula, then scores how echoey the room will sound. Add absorption — curtains, panels, rug — and watch the score improve before you record."],
             ["Does my work save automatically?",
@@ -10075,7 +10452,7 @@ export function App() {
           onClick={copySlotToOther}>Copy {activeSlot} → {activeSlot === "A" ? "B" : "A"}</button>
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2" role="group" aria-label="Cinematic looks presets">
-        {CINE_LOOKS.map((look, li) => (
+        {CINE_LOOKS.map((look) => (
           <button key={look.id} type="button" disabled={!canEdit}
             aria-pressed={scene.lookId === look.id}
             aria-label={`Apply ${look.name} cinematic look`}
@@ -10180,7 +10557,9 @@ export function App() {
       <div className="mt-3">
         <div className="flex items-baseline justify-between">
           <label htmlFor="scene-tod-hour" className="text-[13px] font-bold">Time of day</label>
-          <span className="font-mono text-[12px] font-semibold">{hourLabel(scene.todHour ?? curEnv.hour)} · {scene.timeOfDay}</span>
+          <span className="font-mono text-[12px] font-semibold">{hourLabel(scene.todHour ?? curEnv.hour)} · {todFromHour(scene.todHour ?? curEnv.hour)}
+          {" "}· sun {Math.round(sunAtHour(scene.todHour ?? curEnv.hour).elevationDeg)}° · {sunAtHour(scene.todHour ?? curEnv.hour).kelvin.toLocaleString("en-IN")}K
+          {" "}· {Math.round(sunAtHour(scene.todHour ?? curEnv.hour).lux).toLocaleString("en-IN")} lux clear-sky</span>
         </div>
         <input id="scene-tod-hour" type="range" min={0} max={24} step={0.25} disabled={!canEdit}
           aria-label="Time of day in hours" className="w-full"
@@ -10189,8 +10568,8 @@ export function App() {
             const h = Number(ev.target.value);
             const tod = todFromHour(h);
             updateScene({ todHour: h, timeOfDay: tod,
-              sunHeight: Math.round(clampN(Math.sin((h - 6) / 12 * Math.PI) * 62, 2, 68)),
-              sunIntensity: tod === "Night" ? 0 : tod === "Golden Hour" ? 88 : tod === "Dusk" ? 34 : 86 });
+              sunHeight: Math.round(clampN(sunAtHour(h).elevationDeg, 2, 68)),
+              sunIntensity: scene.sunIntensity === 0 && tod !== "Night" ? 80 : scene.sunIntensity });
           }} />
         <div className="flex justify-between font-mono text-[10.5px] text-[var(--dim)]">
           <span>12 AM</span><span>sunrise</span><span>noon</span><span>golden</span><span>midnight</span>
@@ -10560,7 +10939,7 @@ export function App() {
                 <p className="text-[12.5px] text-[var(--dim)]">One click re-rigs the lights — apply them in the Looks panel, on any location.</p>
               </div>
               <div className="mt-4 grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-5" role="group" aria-label="Cinematic looks">
-                {CINE_LOOKS.map((look, li) => (
+                {CINE_LOOKS.map((look) => (
                   <article key={look.id} className="card-lift group overflow-hidden rounded-[14px] bg-[#120a18] shadow-[0_12px_26px_rgba(30,10,40,0.28)]">
                     <span aria-hidden className="relative block h-[96px] overflow-hidden">
                       <span className="absolute inset-0 transition-transform duration-500 group-hover:scale-[1.07]">
@@ -11571,24 +11950,27 @@ export function App() {
               {/* living lighting — glow falloff + room brightness respond live */}
               <g pointerEvents="none">
                 <rect x={-scene.roomL / 2} y={-scene.roomW / 2} width={scene.roomL} height={scene.roomW} rx="0.35"
-                  fill={scene.timeOfDay === "Night" ? "#232c4a" : scene.timeOfDay === "Dusk" ? "#6b5a8a"
-                    : scene.timeOfDay === "Golden Hour" ? "#f0a860" : "#fff6dd"}
-                  opacity={scene.timeOfDay === "Night" ? 0.16 : scene.timeOfDay === "Day" ? 0.05 : 0.11} />
+                  fill={scene.timeOfDay === "Night" ? "#232c4a"
+                    : tempColor(sunAtHour(hourForScene(scene)).kelvin)}
+                  opacity={scene.timeOfDay === "Night" ? 0.16 : scene.timeOfDay === "Day" ? 0.05 : 0.11}
+                  style={{ transition: "opacity 200ms linear" }} />
                 {activeLights.map((l) => (
-                  <circle key={l.id} cx={l.x} cy={l.y} r={3.2 + (l.power / 55) * lightPower01(l)}
+                  <circle key={l.id} cx={l.x} cy={l.y}
+                    r={clampN(mToFt(Math.sqrt(Math.max(0, lightLux1m(l) * lightPower01(l)) / 160)), 1.6, 9)}
                     fill={gelById(l.gel)?.color ?? (effTempK(l) > 6200 ? "url(#glow-cool)" : "url(#glow-warm)")}
                     opacity={lightPower01(l) <= 0 ? 0.04
-                      : gelById(l.gel) ? 0.3 : 0.2 + lightPower01(l) * 0.55} />
+                      : gelById(l.gel) ? 0.3 : 0.2 + lightPower01(l) * 0.55}
+                    style={{ transition: "opacity 140ms linear" }} />
                 ))}
                 <rect x={-scene.roomL / 2} y={-scene.roomW / 2} width={scene.roomL} height={scene.roomW} rx="0.35"
-                  fill="#fff2cf"
-                  opacity={Math.min(0.17, activeLights.reduce((a, l) => a + l.power * lightPower01(l), 0) / 5200
-                    + ambient01(scene) * 0.1)} />
+                  fill={rigAtSubject ? tempColor(rigAtSubject.mixedKelvin) : "#fff2cf"}
+                  opacity={clampN(Math.log10(1 + (rigAtSubject?.faceLux ?? ambientLux(scene)) / 90) * 0.09, 0.02, 0.17)}
+                  style={{ transition: "opacity 160ms linear" }} />
               </g>
               {sortedItems.map((it) => (
                 <g key={it.id} className="plan-item" onPointerDown={(e) => onItemDown(e, it)}>
                   <title>{it.label}{it.kind === "camera" ? ` — ${bodyById(it.bodyId).name} + ${lensById(it.lensId).short} @ ${it.focal}mm` : ""} (drag to move, R to rotate)</title>
-                  <ItemShapeMemo it={it} selected={it.id === selectedId} showCones={showCones}
+                  <ItemShapeMemo it={it} selected={it.id === selectedId} showCones={showCones} fogPct={scene.fog ?? 0}
                     dimmed={it.kind === "light" && anySolo && !it.solo} />
                 </g>
               ))}
@@ -11722,7 +12104,8 @@ export function App() {
           )}
           {viewport === "3d" && (
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              <Orbit3DMemo items={renderedItems} scene={scene} tall movingIds={movingIds}
+              <Studio3D items={studio3d.items3d} scene={studio3d.scene3d}
+                lightFx={studio3d.lightFx} movingIds={movingIds}
                 selectedId={selectedId}
                 onSelect={(id) => {
                   setSelectedId(id);
@@ -11737,7 +12120,12 @@ export function App() {
                   const patch = { x: base.x + (x - rendered.x), y: base.y + (y - rendered.y) };
                   updateItem(id, height != null ? { ...patch, height } : patch);
                 }}
-                onShotSize={applyShotSize} />
+                onShotSize={applyShotSize}
+                playing={playing} time={time} length={scene.length} loop={loop}
+                moveKind={moveKind} moveLabel={moveLabel} moveNonce={moveNonce}
+                onTogglePlay={() => setPlaying((v) => !v)}
+                onScrub={(t) => setTime(t)}
+                onEnded={() => setPlaying(false)} />
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-[12.5px]">
                 <span className="font-bold">{curEnv.label} · {hourLabel(scene.todHour ?? curEnv.hour)}
                   {lookById(scene.lookId) ? ` · ${lookById(scene.lookId)!.name} look` : ""}</span>
@@ -11747,7 +12135,7 @@ export function App() {
                     : "Click any object to select it — the gizmo, aim lines and inspector follow."}
                 </span>
                 <span className="ml-auto font-mono text-[11px] font-semibold text-[var(--accent)]">
-                  3D preview · Future Scope demo
+                  Real-time WebGL · Three.js lights + GSAP moves · Future Scope demo
                 </span>
               </div>
             </div>
@@ -11849,7 +12237,7 @@ export function App() {
                   exposure={vfCam ? exposureStops(vfCam) : undefined} movingIds={movingIds} />
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pt-2.5 text-[12px] font-medium text-[var(--dim)]">
-                <span>{curEnv.label} · {hourLabel(scene.todHour ?? curEnv.hour)} · {scene.timeOfDay}
+                <span>{curEnv.label} · {hourLabel(scene.todHour ?? curEnv.hour)} · {todFromHour(scene.todHour ?? curEnv.hour)}
                   {lookById(scene.lookId) ? ` · ${lookById(scene.lookId)!.name} look` : ""}</span>
                 <label className="ml-auto flex items-center gap-1.5">
                   <input type="checkbox" aria-label="Depth of field" checked={dof} onChange={(e) => setDof(e.target.checked)} /> Depth of field
@@ -12149,11 +12537,21 @@ export function App() {
                             {[25, 50, 100, 200, 500, 1000].map((a) => <option key={a} value={a}>1/{a}</option>)}
                           </select></label>
                       </div>
-                      <p className="mt-2 text-[12px] text-[var(--dim)]">
+                      {(() => {
+                        const det = exposureDetail(selected);
+                        const rig = rigAtSubject;
+                        return (
+                      <p className="mt-2 text-[12px] leading-relaxed text-[var(--dim)]">
                         Exposure {exposureStops(selected) > 0 ? "+" : ""}{exposureStops(selected)} stops
                         {Math.abs(exposureStops(selected)) <= 1 ? " — balanced" : exposureStops(selected) > 0 ? " — overexposed, stop down / add ND" : " — underexposed, open up / add light"}
-                        {subject && <> · ≈{Math.round(activeLights.reduce((a, l) => a + lightLux(l, subject), 0)).toLocaleString("en-IN")} lux on {subject.label} from {activeLights.length} light(s){anySolo ? " (solo)" : ""}</>}
-                      </p>
+                        {subject && rig && <> · ≈{Math.round(rig.faceLux).toLocaleString("en-IN")} lux on {subject.label}'s face
+                          (EV {rig.ev100.toFixed(1)} at ISO 100, key:fill {rig.ratio.label}, mixed ≈{rig.mixedKelvin.toLocaleString("en-IN")}K){anySolo ? " · solo" : ""}</>}
+                        <span className="mt-0.5 block font-mono text-[11px]">
+                          EV = log₂(lux ÷ 2.5) · continuous {rig ? Math.round(rig.continuousLux).toLocaleString("en-IN") : 0} lux
+                          {rig && rig.flashLux > 1 ? ` · flash ${Math.round(rig.flashLux).toLocaleString("en-IN")} lux (shutter-independent below 1/200 sync${det.aboveSync ? " — above sync now, flash bands/cuts" : ""})` : ""}
+                        </span>
+                      </p>);
+                      })()}
                       {subject && (() => {
                         const focusM = Math.max(0.3, ftToM(dist(selected, subject)));
                         const f = selected.focal, N = selected.aperture, coc = 0.03 / camCrop(selected);
@@ -12174,8 +12572,9 @@ export function App() {
                   })()}
                   {selected.kind === "light" && (() => {
                     const def = lightById(selected.gearId);
-                    const luxHere = subject ? lightLux(selected, subject) : 0;
-                    const totalLux = subject ? activeLights.reduce((a, l) => a + lightLux(l, subject), 0) : 0;
+                    const bd = subject ? lightBreakdown(selected, subject, scene) : null;
+                    const luxHere = bd?.lux ?? 0;
+                    const totalLux = rigAtSubject?.faceLux ?? 0;
                     const stopsFromFull = selected.intensity > 0 ? Math.log2(selected.intensity / 100) : -Infinity;
                     const gel = gelById(selected.gel);
                     const mode = selected.lightMode ?? "continuous";
@@ -12403,13 +12802,43 @@ export function App() {
                       </p>
                       </>)}
                       <div className="mt-3 border-t border-[var(--border)] pt-2.5 leading-snug">
-                        {subject ? <>
-                          <p><strong>{Math.round(luxHere).toLocaleString("en-IN")} lux</strong> on {subject.label} from this light
-                            <span className="text-[var(--dim)]"> · {ftToM(dist(selected, subject)).toFixed(1)} m away · {Math.round(lightLux1m(selected) * lightPower01(selected)).toLocaleString("en-IN")} lux @1m at {lightPowerLabel(selected)}{gel ? ` through ${gel.short}` : ""}</span></p>
-                          <p className="mt-1 text-[var(--dim)]">All lights together: {Math.round(totalLux).toLocaleString("en-IN")} lux on subject
-                            {cameras[0] && <> · {cameras[0].label} exposure {exposureStops(cameras[0]) > 0 ? "+" : ""}{exposureStops(cameras[0])} stops at f/{cameras[0].aperture} ISO {cameras[0].iso} 1/{cameras[0].shutter}</>}</p>
-                          <p className="mt-1 font-mono text-[11.5px] text-[var(--dim)]">lux = {lightLux1m(selected).toLocaleString("en-IN")} @1m × {mode === "flash" ? flashLabel(flashStops) : `${selected.intensity}%`}{gel ? ` × ${Math.round(gel.transmission * 100)}% gel` : ""} × beam factor ÷ distance(m)²</p>
-                        </> : <p className="text-[var(--dim)]">Add a subject (cast) to see lux at the subject.</p>}
+                        <div className={`${panelTitle} !text-[var(--dim)]`}>Light physics</div>
+                        {subject && bd ? <>
+                          {bd.subtractive ? (
+                            <p className="mt-1"><strong>Negative fill — emits nothing.</strong>
+                              <span className="text-[var(--dim)]"> It blocks ≈{Math.round(rigAtSubject?.blockedLux ?? 0).toLocaleString("en-IN")} lux of ambient/bounce
+                              (albedo ≈4%), deepening the shadow side instead of adding light.</span></p>
+                          ) : (
+                            <p className="mt-1"><strong>{Math.round(luxHere).toLocaleString("en-IN")} lux</strong> on {subject.label}'s face from this light
+                              <span className="text-[var(--dim)]"> · {bd.distanceM.toFixed(2)} m to the face (3D) · {Math.round(lightLux1m(selected) * lightPower01(selected)).toLocaleString("en-IN")} lux @1m at {lightPowerLabel(selected)}{gel ? ` through ${gel.short}` : ""}
+                              {bd.incidenceDeg != null && bd.incidenceDeg > 95 ? " · behind the actor — this is rim/edge, not face light" : ""}</span></p>
+                          )}
+                          <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[11.5px] text-[var(--dim)]">
+                            <div>distance <span className="text-[var(--text)]">{bd.distanceM.toFixed(2)} m</span></div>
+                            <div>incident <span className="text-[var(--text)]">{Math.round(bd.incidentLux).toLocaleString("en-IN")} lux</span></div>
+                            <div>beam ×<span className="text-[var(--text)]">{bd.beam.toFixed(2)}</span> ({lightBeamDeg(selected)}°, aim {Math.round(bd.aimDeg)}°)</div>
+                            <div>cos incidence ×<span className="text-[var(--text)]">{bd.cosine.toFixed(2)}</span>{bd.incidenceDeg != null ? ` (${Math.round(bd.incidenceDeg)}°)` : ""}</div>
+                            <div>stops vs full @1m <span className="text-[var(--text)]">{bd.stopsFromFullAt1m.toFixed(1)}</span></div>
+                            <div>source <span className="text-[var(--text)]">{bd.sourceSizeM.toFixed(2)} m</span> · wrap {Math.round(bd.wrap01 * 100)}%</div>
+                            {bd.transmittance < 0.995 && <div>atmosphere ×<span className="text-[var(--text)]">{bd.transmittance.toFixed(2)}</span> (exp(−σd))</div>}
+                            {gel && <div>gel −<span className="text-[var(--text)]">{transmissionStops(gel.transmission).toFixed(1)} stops</span>{gel.mired !== 0 ? ` · ${gel.mired > 0 ? "+" : ""}${gel.mired} mired` : ""}</div>}
+                            {mode === "flash" && subject && <div>guide no. ≈<span className="text-[var(--text)]">{guideNumber(cameras[0]?.aperture ?? 2.8, bd.distanceM).toFixed(0)} m</span> at f/{cameras[0]?.aperture ?? 2.8}</div>}
+                          </dl>
+                          <p className="mt-1.5 text-[var(--dim)]">
+                            Whole rig: {Math.round(totalLux).toLocaleString("en-IN")} lux on the face
+                            {rigAtSubject && <> · EV {rigAtSubject.ev100.toFixed(1)} · key:fill {rigAtSubject.ratio.label} ({rigAtSubject.ratio.verdict})
+                            · mixed ≈{rigAtSubject.mixedKelvin.toLocaleString("en-IN")}K
+                            · ambient {Math.round(rigAtSubject.ambientLux).toLocaleString("en-IN")} lux
+                            {rigAtSubject.sunLux > 1 ? ` · sun/moon ${Math.round(rigAtSubject.sunLux).toLocaleString("en-IN")} lux` : ""}</>}
+                            {cameras[0] && <> · {cameras[0].label} {exposureStops(cameras[0]) > 0 ? "+" : ""}{exposureStops(cameras[0])} stops at f/{cameras[0].aperture} ISO {cameras[0].iso} 1/{cameras[0].shutter}</>}
+                          </p>
+                          <p className="mt-1 font-mono text-[11px] leading-relaxed text-[var(--dim)]">
+                            E = {lightLux1m(selected).toLocaleString("en-IN")} lux@1m × {mode === "flash" ? flashLabel(flashStops) : `${selected.intensity}%`}
+                            {gel ? ` × ${Math.round(gel.transmission * 100)}% gel` : ""} × beam {bd.beam.toFixed(2)} × cos {bd.cosine.toFixed(2)}
+                            {bd.transmittance < 0.995 ? ` × ${bd.transmittance.toFixed(2)} air` : ""} ÷ {bd.distanceM.toFixed(2)}² m
+                            {" "}— inverse-square + cosine. Doubling distance = −2 stops.
+                          </p>
+                        </> : <p className="mt-1 text-[var(--dim)]">Add a subject (cast) to see lux at the subject.</p>}
                         <p className="mt-1.5 text-[var(--dim)]">{def.watts}W · CRI {def.cri} · TLCI {def.tlci} · buy {fmtINR(selected.price)} · rent {fmtINR(selected.rentPrice)}/day (editable in Equipment)</p>
                       </div>
                     </div>
@@ -12709,7 +13138,9 @@ export function App() {
                     <div className="mt-3">
                       <div className="flex items-baseline justify-between">
                         <label htmlFor="tod-hour" className="font-bold">Time of day</label>
-                        <span className="font-mono text-[12px] font-semibold">{hourLabel(scene.todHour ?? curEnv.hour)} · {scene.timeOfDay}</span>
+                        <span className="font-mono text-[12px] font-semibold">{hourLabel(scene.todHour ?? curEnv.hour)} · {todFromHour(scene.todHour ?? curEnv.hour)}
+          {" "}· sun {Math.round(sunAtHour(scene.todHour ?? curEnv.hour).elevationDeg)}° · {sunAtHour(scene.todHour ?? curEnv.hour).kelvin.toLocaleString("en-IN")}K
+          {" "}· {Math.round(sunAtHour(scene.todHour ?? curEnv.hour).lux).toLocaleString("en-IN")} lux clear-sky</span>
                       </div>
                       <input id="tod-hour" type="range" min={0} max={24} step={0.25} disabled={!canEdit}
                         aria-label="Time of day in hours" className="w-full"
@@ -12718,8 +13149,8 @@ export function App() {
                           const h = Number(ev.target.value);
                           const tod = todFromHour(h);
                           updateScene({ todHour: h, timeOfDay: tod,
-                            sunHeight: Math.round(clampN(Math.sin((h - 6) / 12 * Math.PI) * 62, 2, 68)),
-                            sunIntensity: tod === "Night" ? 0 : tod === "Golden Hour" ? 88 : tod === "Dusk" ? 34 : 86 });
+                            sunHeight: Math.round(clampN(sunAtHour(h).elevationDeg, 2, 68)),
+                            sunIntensity: scene.sunIntensity === 0 && tod !== "Night" ? 80 : scene.sunIntensity });
                         }} />
                       <div className="flex justify-between font-mono text-[10.5px] text-[var(--dim)]">
                         <span>12 AM</span><span>sunrise</span><span>noon</span><span>golden</span><span>midnight</span>
@@ -12835,7 +13266,7 @@ export function App() {
                                 <span className="block truncate text-[13px] font-bold">{l.label}</span>
                                 <span className="block truncate font-mono text-[11px] text-[var(--dim)]">
                                   {lightPowerLabel(l)}{gel ? ` · ${gel.short} gel` : ""} · ≈{effTempK(l).toLocaleString("en-IN")}K
-                                  {subject ? ` · ${Math.round(muted ? 0 : lightLux(l, subject)).toLocaleString("en-IN")} lux on ${subject.label}` : ""}
+                                  {subject ? ` · ${Math.round(muted ? 0 : lightLux(l, subject, scene)).toLocaleString("en-IN")} lux on ${subject.label}'s face` : ""}
                                   {l.solo ? " · SOLO" : muted ? " · muted by solo" : ""}
                                 </span>
                               </button>
@@ -12882,12 +13313,17 @@ export function App() {
                     <button type="button" className={`${btn} mt-2 !px-0`} onClick={() => setModal("recipes")}>
                       Open the lighting recipe library →</button>
                     <p className="mt-2.5 text-[12px] text-[var(--dim)]">
-                      {lights.length} lights · brightness at subject ≈ {lightAtSubject.toFixed(1)} units (estimate)
-                      {lights.length >= 2 && Math.max(...lights.map((l) => l.power)) / Math.max(1, Math.min(...lights.map((l) => l.power))) > 4
-                        ? " · unbalanced past 4:1" : ""}
+                      {lights.length} lights
+                      {rigAtSubject && subject ? <> · {Math.round(rigAtSubject.faceLux).toLocaleString("en-IN")} lux on {subject.label}'s face
+                        · EV {rigAtSubject.ev100.toFixed(1)} · key:fill {rigAtSubject.ratio.label} ({rigAtSubject.ratio.verdict})
+                        · mixed ≈{rigAtSubject.mixedKelvin.toLocaleString("en-IN")}K</> : " · add an actor for the physics readout"}
                     </p>
-                    <p className="mt-1 text-[12px] text-[var(--dim)]">
-                      Estimate: lux at subject = published lux @1m (model + modifier) × output (dimmer % or flash fraction, × gel transmission) × beam factor ÷ distance(m)² — inverse-square law.
+                    <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
+                      Light physics estimate: E = published lux @1m (model + modifier transmission)
+                      × output (dimmer % or flash 1/1–1/256, × gel transmission) × beam profile
+                      × cos(incidence, with soft-source wrap) × exp(−σd) atmosphere ÷ distance(m)².
+                      Doubling distance quarters the light (−2 stops); 45° incidence costs ×0.71.
+                      Select any light for its full breakdown.
                     </p>
                   </section>
                   <section className="rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5">
@@ -14123,7 +14559,7 @@ export function App() {
                   </div>
                   <h4 className="font-display mt-6 text-[20px] font-semibold">Formulas</h4>
                   <p className="mt-1.5 font-mono text-[12px] leading-relaxed text-[#4a4234]">
-                    FOV = 2 · atan(sensor width / 2 · focal) · Lighting ≈ power × intensity × cos(aim) / distance² ·
+                    FOV = 2 · atan(sensor width / 2 · focal) · Lighting E = lux@1m × output × beam(aim) × cos(incidence) × exp(−σd) / distance² · EV = log₂(lux/2.5) ·
                     RT60 = 0.161 × volume / absorption</p>
                   <p className="mt-6 border-t border-[#ddd1b6] pt-3 font-mono text-[11px] text-[#6e6350]">
                     Generated by StudioSim — plan the shoot before you roll.</p>
@@ -14184,6 +14620,22 @@ export function App() {
                 <p><strong className="text-[var(--text)]">5. Take it to set.</strong> Build the Shot List, preview the Storyboard, download the call sheet PDF, and export the floor plan as PNG, the shot list as CSV, or the whole scene as JSON. Autosave runs every 30 seconds; Save keeps named scenes for later.</p>
                 <p><strong className="text-[var(--text)]">Roles &amp; sharing.</strong> Owner edits and shares, Reviewer views/comments/approves read-only, Administrator manages users and the gear catalog. Sign in on the Login page — Owner, Reviewer and Admin demo accounts are one tap. Share codes are hard to guess and revocable. Login and roles are implemented as a local prototype — accounts in this Space's database, salted PBKDF2 passwords, random session tokens and role checks in the server actions, with public demo accounts for the class demo. Demo sessions are isolated to sets created by demo accounts — never legacy or registered users' sets — and the demo Administrator cannot manage real users or the shared catalog, and registered Owners see only their own sets. Production authentication (bcrypt/Argon2, email verification, rate limiting) is future work. Room length/width run 2–30 m and height 2–6 m, and objects stay inside the room. See <strong className="text-[var(--text)]">Project</strong> for the Chapter 1 approach behind StudioSim.</p>
                 <p><strong className="text-[var(--text)]">Next Level (Future Scope demo).</strong> Chapter 1 keeps 3D preview and AI lighting in future scope — the <strong className="text-[var(--text)]">Present</strong> button tours the whole product full-screen for a projector (problem → solution → FR-01–FR-05 demo → SDLC → future scope; ←/→ or Space to move, N for speaker notes, F fullscreen, Esc exit), and <strong className="text-[var(--text)]">Next Level Studio</strong> prototypes camera-movement playback (dolly/pan/orbit/actor-walk with REC timecode), a drag-to-orbit 3D preview, an AI lighting assistant for portrait/podcast/product, a before/after lighting slider, live stats and a storyboard poster PDF.</p>
+                <div>
+                  <p className="ss-kicker text-[var(--accent)]">Light physics — formulas &amp; honest limits</p>
+                  <p className="mt-2">One physics engine drives the plan cones, 3D orbit, camera Frame, histogram and exposure meter, so every view agrees while you drag lights, scrub time of day or play a camera move. Select any light for its live breakdown.</p>
+                  <ul className="mt-2 list-disc space-y-1.5 pl-5">
+                    <li><strong className="text-[var(--text)]">Inverse-square:</strong> E = lux@1m × output ÷ distance(m)². Doubling the distance quarters the light (−2 stops); halving it gains +2 stops. Distance is 3D, height included.</li>
+                    <li><strong className="text-[var(--text)]">Beam + cosine:</strong> beam angle is the half-intensity angle, with a modifier-dependent edge (snoot/grid cut hard, softbox/diffusion roll off gently, bare/umbrella spill). Face lux also multiplies by cos(incidence) — 45° costs ×0.71 — softened by source-size wrap, so a big softbox close wraps around the cheek and a rim light behind adds edge, not face light.</li>
+                    <li><strong className="text-[var(--text)]">Modifiers:</strong> diffusion/softbox lose stops but enlarge the apparent source, widening shadow penumbra (∝ source size × throw ÷ distance). Grids narrow the beam and kill spill, flags cut spill, bounce returns ≈85% albedo as soft fill, and negative fill emits nothing — it blocks ambient/bounce and deepens the shadow side.</li>
+                    <li><strong className="text-[var(--text)]">Colour:</strong> Kelvin renders on the Planckian locus (3200K tungsten, 5600K daylight, 7500K shade). CTO/CTB gels shift by published mired values and eat transmission stops; mixed light averages in mired space, weighted by lux, against the camera's 5600K white balance.</li>
+                    <li><strong className="text-[var(--text)]">Sun &amp; atmosphere:</strong> time-of-day follows a sun curve — low warm golden hour, bright neutral noon, dim cool moonlight. Fog/haze attenuates by exp(−σd) and scatters beams visible (∝ intensity × density); rain and dust sparkle brighter in backlight.</li>
+                    <li><strong className="text-[var(--text)]">Exposure:</strong> EV = log₂(lux ÷ 2.5) at ISO 100. Continuous exposure moves with shutter; flash (1/1–1/256, each step −1 stop) does not, below 1/200 sync — flash is set by aperture, ISO, power and distance. Key:fill is the face split in ratio and stops.</li>
+                    <li><strong className="text-[var(--text)]">Shadows:</strong> each strong light casts its own — direction and length from light height/position, softness from source size, darkness from its lux share over the ambient floor.</li>
+                    <li><strong className="text-[var(--text)]">Limits:</strong> fixture lux@1m is published data; modifier losses, gel transmission, albedo, sun share through shade/windows and atmosphere density are labelled estimates. This is a gaffer's estimate for planning, not a spectral renderer — always meter on set.</li>
+                    <li><strong className="text-[var(--text)]">3D set:</strong> the 3D viewport is a real-time WebGL scene (Three.js via React Three Fiber 9) — every fixture is a real spotlight with decay = 2, beam angle, modifier penumbra and Kelvin/gel colour from this same engine, plus sun, contact shadows and fog. Camera moves (dolly, pan, orbit, tracking, crane, handheld) play as GSAP timelines easing the shared clock, so Plan, Frame and 3D stay in sync; scrub or pause them in the 3D transport bar. Honest library note: Three.js, React Three Fiber 9, GSAP and @gsap/react are integrated; @react-three/drei could not be installed on this platform (its dependency tree conflicts with the pinned three/@types/three versions), so orbit/transform controls and contact shadows use Three.js first-party addons instead — same behaviour, not Drei.</li>
+                    <li><strong className="text-[var(--text)]">About @parity/light.js:</strong> that GitHub library is an Ethereum <em>light-client</em> library ("light" = lightweight blockchain client), not optics, so it is not used here — the physics above is implemented directly in StudioSim.</li>
+                  </ul>
+                </div>
                 <div>
                   <p className="ss-kicker text-[var(--accent)]">Keyboard shortcuts</p>
                   <dl className="mt-2">

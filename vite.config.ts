@@ -9,7 +9,12 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
     // Vendor chunk stays cached across app updates; smaller first paint.
-    rollupOptions: { output: { manualChunks: { react: ["react", "react-dom"] } } },
+    rollupOptions: { output: { manualChunks(id) {
+        if (id.includes("src/assets/photos")) return "photos";
+        if (id.includes("node_modules/three") || id.includes("node_modules/@react-three")) return "three";
+        if (id.includes("node_modules/gsap") || id.includes("node_modules/@gsap")) return "gsap";
+        if (id.includes("node_modules/react")) return "react";
+      } } },
   },
   server: { port: 5173, open: true },
   preview: { port: 4173, open: true },
