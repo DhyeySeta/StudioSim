@@ -1,7 +1,11 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPE, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPE, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
-import { Studio3D, type Item3D, type LightFx3D, type MoveKind, type Scene3D } from "./Studio3D";
+import type { Item3D, LightFx3D, MoveKind, Scene3D } from "./Studio3D";
+/* Three.js/R3F/GSAP load only when the editor opens (preloaded then),
+   so the homepage and Plan view never pay for the 3D engine. */
+const Studio3D = lazy(() =>
+  import("./Studio3D").then((m) => ({ default: m.Studio3D })));
 import {
   atmosphereSigma, clamp01 as clampPhys01, cosineFactor,
   exposureFromLux, flashFraction, guideNumber, illuminance, kelvinToCss,
@@ -7235,6 +7239,9 @@ export function App() {
     document.querySelector("[data-generated-space-root]")?.scrollTo(0, 0);
     document.querySelector(".ss-page-scroll")?.scrollTo(0, 0);
     window.scrollTo(0, 0);
+    /* Preload the lazy 3D chunk as soon as the editor opens, so the
+       first switch to the 3D viewport is instant. */
+    if (screen === "editor") void import("./Studio3D");
   }, [screen]);
   const [alignGuides, setAlignGuides] = useState<{ v: number[]; h: number[] }>({ v: [], h: [] });
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -12104,6 +12111,12 @@ export function App() {
           )}
           {viewport === "3d" && (
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              <Suspense fallback={
+                <div className="grid h-[min(68vh,560px)] min-h-[380px] place-items-center rounded-[4px] bg-[#171310] ring-1 ring-[#453a26]"
+                  role="status" aria-label="Loading 3D set">
+                  <p className="text-[13.5px] font-semibold text-[#e8dcc2]">Loading 3D set…</p>
+                </div>
+              }>
               <Studio3D items={studio3d.items3d} scene={studio3d.scene3d}
                 lightFx={studio3d.lightFx} movingIds={movingIds}
                 selectedId={selectedId}
@@ -12126,6 +12139,7 @@ export function App() {
                 onTogglePlay={() => setPlaying((v) => !v)}
                 onScrub={(t) => setTime(t)}
                 onEnded={() => setPlaying(false)} />
+              </Suspense>
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-[12.5px]">
                 <span className="font-bold">{curEnv.label} · {hourLabel(scene.todHour ?? curEnv.hour)}
                   {lookById(scene.lookId) ? ` · ${lookById(scene.lookId)!.name} look` : ""}</span>

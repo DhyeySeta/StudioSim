@@ -28,6 +28,32 @@ import { atmosphereSigma, volumetricBeam01 } from "./lightPhysics";
 
 gsap.registerPlugin(useGSAP);
 
+/* ---- adaptive quality -------------------------------------------------
+   Smoothness budget: DPR is capped (never the raw device ratio), only
+   the strongest light(s) + sun cast shadows, shadow maps re-render
+   only when the set actually changes (orbiting is free), and Auto mode
+   steps the tier down/up from measured frame rate. The toggle in the
+   viewport lets the user pin High / Balanced / Fast. */
+export type QualityMode = "auto" | "high" | "balanced" | "fast";
+type Tier = Exclude<QualityMode, "auto">;
+const TIERS: Record<Tier, {
+  dpr: number; sunShadow: number; spotShadow: number;
+  shadowLights: number; particles: number; beams: number; soft: boolean;
+}> = {
+  high:     { dpr: 1.5,  sunShadow: 2048, spotShadow: 1024, shadowLights: 2, particles: 1,    beams: 3, soft: true },
+  balanced: { dpr: 1.25, sunShadow: 1024, spotShadow: 1024, shadowLights: 1, particles: 0.6,  beams: 2, soft: false },
+  fast:     { dpr: 1,    sunShadow: 1024, spotShadow: 512,  shadowLights: 1, particles: 0.3,  beams: 0, soft: false },
+};
+const TIER_ORDER: Tier[] = ["fast", "balanced", "high"];
+const QUALITY_KEY = "cbv-3d-quality";
+function storedQuality(): QualityMode {
+  try {
+    const v = localStorage.getItem(QUALITY_KEY);
+    if (v === "auto" || v === "high" || v === "balanced" || v === "fast") return v;
+  } catch { /* private mode */ }
+  return "auto";
+}
+
 export interface Item3D {
   id: string; kind: string; label: string;
   x: number; y: number; rot: number; w: number; h: number;
@@ -86,13 +112,14 @@ const fwdOf = (rotDeg: number) => ({
 });
 
 /* ---------------- controls (Three addons, Drei-equivalent) ---------------- */
-function Controls({ autoRotate, targetY }: { autoRotate: boolean; targetY: number }) {
+const Controls = memo(function Controls({ autoRotate, targetY }: { autoRotate: boolean; targetY: number }) {
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
   const controls = useMemo(() => new OrbitControlsImpl(camera, gl.domElement), [camera, gl]);
   useEffect(() => {
     controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
+    controls.dampingFactor = 0.1;
+    controls.rotateSpeed = 0.9;
     controls.maxPolarAngle = Math.PI * 0.495;
     controls.minDistance = 6;
     controls.maxDistance = 90;
@@ -103,7 +130,7 @@ function Controls({ autoRotate, targetY }: { autoRotate: boolean; targetY: numbe
   useEffect(() => { controls.autoRotate = autoRotate; controls.autoRotateSpeed = 0.9; }, [controls, autoRotate]);
   useFrame(() => controls.update());
   return <primitive object={controls} />;
-}
+});
 
 /* Transform gizmo for the selected object: drag X/Z on the floor, Y for
    height. Writes back into the same doc model the Plan edits. */
@@ -123,16 +150,27 @@ function Gizmo({ object, onDragStart, onDrag, onDragEnd }: {
   useEffect(() => {
     const helper = controls.getHelper();
     scene.add(helper);
+    /* Coalesce pointermove storms into one doc update per frame —
+       each onDrag re-renders the editor, so unbatched moves jank. */
+    let raf = 0;
+    let pending: THREE.Vector3 | null = null;
+    const flush = () => {
+      raf = 0;
+      if (pending) { const p = pending; pending = null; cbRef.current.onDrag(p); }
+    };
     const onDragging = (e: { value: unknown }) => {
       if (e.value) cbRef.current.onDragStart();
-      else cbRef.current.onDragEnd();
+      else { if (raf) cancelAnimationFrame(raf); flush(); cbRef.current.onDragEnd(); }
     };
     const onObject = () => {
-      if (controls.object) cbRef.current.onDrag(controls.object.position.clone());
+      if (!controls.object) return;
+      pending = controls.object.position;
+      if (!raf) raf = requestAnimationFrame(flush);
     };
     controls.addEventListener("dragging-changed", onDragging as never);
     controls.addEventListener("objectChange", onObject as never);
     return () => {
+      if (raf) cancelAnimationFrame(raf);
       controls.removeEventListener("dragging-changed", onDragging as never);
       controls.removeEventListener("objectChange", onObject as never);
       scene.remove(helper);
@@ -147,7 +185,7 @@ function Gizmo({ object, onDragStart, onDrag, onDragEnd }: {
 }
 
 /* ---------------- labels (canvas sprites) ---------------- */
-function Label({ text, y, selected }: { text: string; y: number; selected?: boolean }) {
+const Label = memo(function Label({ text, y, selected }: { text: string; y: number; selected?: boolean }) {
   const tex = useMemo(() => {
     const c = document.createElement("canvas");
     c.width = 256; c.height = 56;
@@ -171,7 +209,7 @@ function Label({ text, y, selected }: { text: string; y: number; selected?: bool
       <spriteMaterial map={tex} transparent depthWrite={false} />
     </sprite>
   );
-}
+});
 
 /* Soft round particle sprite (PointsMaterial without a map = squares). */
 function useDotTexture() {
@@ -194,7 +232,9 @@ function useDotTexture() {
 
 /* Rain / dust particles: opacity rises with density and rig brightness,
    so backlit rain sparkles the way the physics readout predicts. */
-function Atmosphere({ scene, rigLux }: { scene: Scene3D; rigLux: number }) {
+const Atmosphere = memo(function Atmosphere({ scene, rigLux, particleScale }: {
+  scene: Scene3D; rigLux: number; particleScale: number;
+}) {
   const dot = useDotTexture();
   const rainRef = useRef<THREE.Points>(null);
   const dustRef = useRef<THREE.Points>(null);
@@ -212,6 +252,11 @@ function Atmosphere({ scene, rigLux }: { scene: Scene3D; rigLux: number }) {
   const rainGeo = useMemo(() => mk(900, scene.roomL, 16), [scene.roomL]);
   const dustGeo = useMemo(() => mk(500, scene.roomL * 0.9, 11), [scene.roomL]);
   useEffect(() => () => { rainGeo.dispose(); dustGeo.dispose(); }, [rainGeo, dustGeo]);
+  /* Quality tier caps particle counts via draw range — no rebuild. */
+  useEffect(() => {
+    rainGeo.setDrawRange(0, Math.floor(900 * particleScale));
+    dustGeo.setDrawRange(0, Math.floor(500 * particleScale));
+  }, [rainGeo, dustGeo, particleScale]);
   useFrame((state, dt) => {
     const t = state.clock.elapsedTime;
     if (rainRef.current && scene.rain > 0) {
@@ -240,7 +285,11 @@ function Atmosphere({ scene, rigLux }: { scene: Scene3D; rigLux: number }) {
       )}
     </group>
   );
-}
+}, (a, b) =>
+  a.particleScale === b.particleScale &&
+  Math.round(a.rigLux / 25) === Math.round(b.rigLux / 25) &&
+  a.scene.rain === b.scene.rain && a.scene.dust === b.scene.dust &&
+  a.scene.roomL === b.scene.roomL);
 
 /* ---------------- environment dressing (low-poly set) ---------------- */
 const pseudo = (i: number, salt = 0) =>
@@ -288,7 +337,9 @@ function Building({ pos, w, h, tone, neon }: {
   );
 }
 
-function EnvironmentSet({ scene }: { scene: Scene3D }) {
+/* Static dressing is memoized on the scene fields it actually reads,
+   so playback/slider re-renders never reconcile ~100 dressing meshes. */
+const EnvironmentSet = memo(function EnvironmentSet({ scene }: { scene: Scene3D }) {
   const { roomL: L, roomW: W, roomH: H, environment: env } = scene;
   const ring = (n: number, r: number, a0: number, a1: number) =>
     Array.from({ length: n }, (_, i) => {
@@ -410,7 +461,13 @@ function EnvironmentSet({ scene }: { scene: Scene3D }) {
         ))}
     </group>
   );
-}
+}, (a, b) => {
+  const x = a.scene, y = b.scene;
+  return x.roomL === y.roomL && x.roomW === y.roomW && x.roomH === y.roomH &&
+    x.environment === y.environment && x.exterior === y.exterior &&
+    x.ground === y.ground && x.wallColor === y.wallColor &&
+    (x.sunLux > 40) === (y.sunLux > 40);
+});
 
 /* ---------------- item meshes ---------------- */
 function Person({ it, walking }: { it: Item3D; walking: boolean }) {
@@ -422,7 +479,10 @@ function Person({ it, walking }: { it: Item3D; walking: boolean }) {
   const legR = useRef<THREE.Group>(null);
   const armL = useRef<THREE.Group>(null);
   const armR = useRef<THREE.Group>(null);
+  const wasWalking = useRef(false);
   useFrame((state) => {
+    if (!walking && !wasWalking.current) return;
+    wasWalking.current = walking;
     const t = state.clock.elapsedTime;
     const swing = walking ? Math.sin(t * 7.5) * 0.55 : 0;
     if (legL.current) legL.current.rotation.x = swing;
@@ -517,7 +577,10 @@ function Stand({ height, tone = "#26221c" }: { height: number; tone?: string }) 
   );
 }
 
-function LightFixture({ it, fx, fog }: { it: Item3D; fx?: LightFx3D; fog: number }) {
+function LightFixture({ it, fx, fog, castShadow, shadowSize, allowBeam }: {
+  it: Item3D; fx?: LightFx3D; fog: number;
+  castShadow: boolean; shadowSize: number; allowBeam: boolean;
+}) {
   const H = Math.max(1, it.heightFt || 6.4);
   const mod = it.modifier ?? "bare";
   const spotRef = useRef<THREE.SpotLight>(null);
@@ -603,8 +666,13 @@ function LightFixture({ it, fx, fog }: { it: Item3D; fx?: LightFx3D; fog: number
   })();
   const beamLen = 15;
   const beamR = Math.tan(Math.min(80, (fx?.beamDeg ?? 55) / 2) * D2R) * beamLen;
-  const vol = fx && !fx.off && !fx.negative
+  const vol = allowBeam && fx && !fx.off && !fx.negative
     ? volumetricBeam01(fx.luxAtSubject, fog, Math.max(0.5, fx.distToSubjectM)) : 0;
+  /* Resizing a shadow map needs the old render target dropped. */
+  useEffect(() => {
+    const s = spotRef.current;
+    if (s && s.shadow.map) { s.shadow.map.dispose(); s.shadow.map = null; }
+  }, [shadowSize, castShadow]);
   return (
     <group>
       <Stand height={H} />
@@ -619,8 +687,8 @@ function LightFixture({ it, fx, fog }: { it: Item3D; fx?: LightFx3D; fog: number
           penumbra={fx.penumbra}
           decay={2}
           distance={0}
-          castShadow
-          shadow-mapSize={[1024, 1024]}
+          castShadow={castShadow}
+          shadow-mapSize={[shadowSize, shadowSize]}
           shadow-bias={-0.0004}
           shadow-radius={2 + fx.penumbra * 6}
         />
@@ -629,7 +697,7 @@ function LightFixture({ it, fx, fog }: { it: Item3D; fx?: LightFx3D; fog: number
         <group position={[0, H, 0]} rotation={[0, rotYOf(it.rot), 0]}>
           <mesh position={[0, -beamLen * 0.08, beamLen / 2]} rotation={[Math.PI / 2 - 0.1, 0, 0]}
             name="no-shadow">
-            <coneGeometry args={[beamR, beamLen, 24, 1, true]} />
+            <coneGeometry args={[beamR, beamLen, 16, 1, true]} />
             <meshBasicMaterial color={fx!.color} transparent opacity={vol * 0.16}
               blending={THREE.AdditiveBlending} depthWrite={false} side={THREE.DoubleSide} />
           </mesh>
@@ -814,11 +882,16 @@ function SetPiece({ it }: { it: Item3D }) {
   );
 }
 
-function ItemNode({ it, fx, scene, selected, walking, onSelect, registerRef }: {
-  it: Item3D; fx?: LightFx3D; scene: Scene3D; selected: boolean; walking: boolean;
+interface ItemNodeProps {
+  it: Item3D; fx?: LightFx3D; fog: number; selected: boolean; walking: boolean;
+  castShadow: boolean; shadowSize: number; allowBeam: boolean;
   onSelect?: (id: string) => void;
   registerRef: (id: string, obj: THREE.Group | null) => void;
-}) {
+}
+/* Playback rebuilds the items array every frame; this comparator keeps
+   unchanged objects out of React reconciliation entirely — only the
+   object that actually moved re-renders. */
+const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castShadow, shadowSize, allowBeam, onSelect, registerRef }: ItemNodeProps) {
   const groupRef = useRef<THREE.Group>(null);
   useEffect(() => {
     registerRef(it.id, groupRef.current);
@@ -838,7 +911,8 @@ function ItemNode({ it, fx, scene, selected, walking, onSelect, registerRef }: {
         if (onSelect && it.kind !== "road") { e.stopPropagation(); onSelect(it.id); }
       }}>
       {it.kind === "cast" && <Person it={it} walking={walking} />}
-      {it.kind === "light" && <LightFixture it={it} fx={fx} fog={scene.fog} />}
+      {it.kind === "light" && <LightFixture it={it} fx={fx} fog={fog}
+        castShadow={castShadow} shadowSize={shadowSize} allowBeam={allowBeam} />}
       {it.kind === "camera" && <CameraRig it={it} selected={selected} />}
       {it.kind !== "cast" && it.kind !== "light" && it.kind !== "camera" && <SetPiece it={it} />}
       {selected && (
@@ -850,12 +924,107 @@ function ItemNode({ it, fx, scene, selected, walking, onSelect, registerRef }: {
       {labelY != null && <Label text={it.label} y={labelY} selected={selected} />}
     </group>
   );
-}
+}, (a, b) => {
+  if (a.selected !== b.selected || a.walking !== b.walking ||
+      a.castShadow !== b.castShadow || a.shadowSize !== b.shadowSize ||
+      a.allowBeam !== b.allowBeam || a.fog !== b.fog ||
+      a.onSelect !== b.onSelect || a.registerRef !== b.registerRef) return false;
+  const x = a.it, y = b.it;
+  if (x.id !== y.id || x.kind !== y.kind || x.label !== y.label ||
+      x.x !== y.x || x.y !== y.y || x.rot !== y.rot || x.w !== y.w || x.h !== y.h ||
+      x.color !== y.color || x.heightFt !== y.heightFt || x.focal !== y.focal ||
+      x.modifier !== y.modifier || x.skinTone !== y.skinTone ||
+      x.hairColor !== y.hairColor || x.outfitColor !== y.outfitColor ||
+      x.pose !== y.pose) return false;
+  const f = a.fx, g = b.fx;
+  if (!f || !g) return f === g;
+  return f.color === g.color && f.beamDeg === g.beamDeg &&
+    f.lux1mEff === g.lux1mEff && f.penumbra === g.penumbra &&
+    f.negative === g.negative && f.off === g.off &&
+    Math.round(f.luxAtSubject) === Math.round(g.luxAtSubject) &&
+    Math.abs(f.distToSubjectM - g.distToSubjectM) < 0.05;
+});
 
 /* ---------------- scene root ---------------- */
-function SceneRoot(props: Studio3DProps & { autoRotate: boolean }) {
-  const { items, scene, lightFx, selectedId, onSelect, onMoveItem, onMoveStart,
-    movingIds, autoRotate } = props;
+/* Reports measured FPS once a second (EMA of frame deltas) so Auto
+   quality can step tiers and the viewport chip can show the number. */
+function FpsMonitor({ onFps }: { onFps: (fps: number) => void }) {
+  const acc = useRef({ frames: 0, time: 0 });
+  const cb = useRef(onFps);
+  cb.current = onFps;
+  useFrame((_, dt) => {
+    if (dt <= 0 || dt > 0.5) return;
+    acc.current.frames += 1;
+    acc.current.time += dt;
+    if (acc.current.time >= 1) {
+      cb.current(Math.round(acc.current.frames / acc.current.time));
+      acc.current = { frames: 0, time: 0 };
+    }
+  });
+  return null;
+}
+
+function SceneRoot(props: Studio3DProps & { autoRotate: boolean; tier: Tier; onFps: (fps: number) => void }) {
+  const { items, scene, lightFx, selectedId, onMoveItem, onMoveStart,
+    movingIds, autoRotate, tier, onFps } = props;
+  const quality = TIERS[tier];
+  const gl = useThree((s) => s.gl);
+  const threeScene = useThree((s) => s.scene);
+  /* Stable select handler (latest closure via ref) so ItemNode memo
+     is not defeated by a fresh callback identity every render. */
+  const selectRef = useRef(props.onSelect);
+  selectRef.current = props.onSelect;
+  const stableSelect = useMemo(
+    () => (id: string) => selectRef.current?.(id), []);
+  const sky = useMemo(() => skyFor(scene),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [scene.sky, scene.sunElevationDeg]);
+  /* Only the strongest fixture(s) cast shadows — every extra shadow
+     light re-renders the whole set into its own shadow map. */
+  const rankedLights = useMemo(() => Object.entries(lightFx)
+    .filter(([, f]) => !f.off && !f.negative && f.lux1mEff > 0)
+    .sort((a, b) => b[1].luxAtSubject - a[1].luxAtSubject)
+    .map(([id]) => id), [lightFx]);
+  const shadowIds = useMemo(
+    () => new Set(rankedLights.slice(0, quality.shadowLights)),
+    [rankedLights, quality.shadowLights]);
+  const beamIds = useMemo(
+    () => new Set(rankedLights.slice(0, quality.beams)),
+    [rankedLights, quality.beams]);
+  /* Shadow maps are cached (autoUpdate off): re-render them only when
+     something that affects shadows actually changed. Orbiting, zooming
+     and idle frames cost no shadow pass at all. */
+  const shadowSig = useMemo(() => {
+    let s = `${tier}|${scene.sunDir}|${Math.round(scene.sunElevationDeg)}|${scene.sunLux > 0.5}|${scene.environment}|${scene.roomL}x${scene.roomW}x${scene.roomH}|`;
+    for (const it of items)
+      s += `${it.id}:${it.kind},${it.label},${it.x.toFixed(2)},${it.y.toFixed(2)},${Math.round(it.rot)},${it.heightFt.toFixed(1)},${it.w.toFixed(2)}x${it.h.toFixed(2)},${it.modifier ?? ""};`;
+    for (const id of rankedLights) {
+      const f = lightFx[id];
+      s += `L${id}:${f ? `${Math.round(f.beamDeg)},${f.penumbra.toFixed(2)},${f.off},${f.negative}` : ""};`;
+    }
+    return s;
+  }, [tier, scene, items, rankedLights, lightFx]);
+  useEffect(() => { gl.shadowMap.needsUpdate = true; }, [gl, shadowSig]);
+  /* Soft shadows only on High; switching type recompiles materials. */
+  useEffect(() => {
+    const want = quality.soft ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    if (gl.shadowMap.type !== want) {
+      gl.shadowMap.type = want;
+      threeScene.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          const m = o.material as THREE.Material | THREE.Material[];
+          (Array.isArray(m) ? m : [m]).forEach((mm) => { mm.needsUpdate = true; });
+        }
+      });
+      gl.shadowMap.needsUpdate = true;
+    }
+  }, [gl, threeScene, quality.soft]);
+  const sunRef = useRef<THREE.DirectionalLight>(null);
+  useEffect(() => {
+    const s = sunRef.current;
+    if (s && s.shadow.map) { s.shadow.map.dispose(); s.shadow.map = null; }
+    gl.shadowMap.needsUpdate = true;
+  }, [gl, quality.sunShadow]);
   const refs = useRef(new Map<string, THREE.Group>());
   const registerRef = useMemo(() => (id: string, obj: THREE.Group | null) => {
     if (obj) refs.current.set(id, obj); else refs.current.delete(id);
@@ -876,28 +1045,33 @@ function SceneRoot(props: Studio3DProps & { autoRotate: boolean }) {
     sunF.z * Math.cos(sunElev) * 55,
   ];
   const dragging = useRef(false);
+  const sunHalf = Math.max(scene.roomL, scene.roomW) / 2 + 7;
   return (
     <group>
-      <fogExp2 attach="fog" args={[skyFor(scene), Math.min(0.05, sigma * 0.16)]} />
-      <hemisphereLight args={[skyFor(scene), scene.ground,
+      <fogExp2 attach="fog" args={[sky, Math.min(0.05, sigma * 0.16)]} />
+      <hemisphereLight args={[sky, scene.ground,
         Math.max(0.16, Math.min(1.7, scene.ambientLux * EXPO * 1.15))]} />
       <ambientLight intensity={Math.max(0.06, Math.min(0.95, scene.ambientLux * EXPO * 0.55))} />
       {scene.sunLux > 0.5 && (
-        <directionalLight position={sunPos} color={scene.sunKelvinColor}
+        <directionalLight ref={sunRef} position={sunPos} color={scene.sunKelvinColor}
           intensity={Math.min(26, scene.sunLux * EXPO)} castShadow
-          shadow-mapSize={[2048, 2048]} shadow-bias={-0.00035}
-          shadow-camera-left={-scene.roomL} shadow-camera-right={scene.roomL}
-          shadow-camera-top={scene.roomW} shadow-camera-bottom={-scene.roomW}
+          shadow-mapSize={[quality.sunShadow, quality.sunShadow]} shadow-bias={-0.00035}
+          shadow-camera-left={-sunHalf} shadow-camera-right={sunHalf}
+          shadow-camera-top={sunHalf} shadow-camera-bottom={-sunHalf}
           shadow-camera-near={5} shadow-camera-far={140} />
       )}
       <EnvironmentSet scene={scene} />
       {items.map((it) => (
-        <ItemNode key={it.id} it={it} fx={lightFx[it.id]} scene={scene}
+        <ItemNode key={it.id} it={it} fx={lightFx[it.id]} fog={scene.fog}
           selected={it.id === selectedId}
           walking={!!movingIds?.has(it.id)}
-          onSelect={onSelect} registerRef={registerRef} />
+          castShadow={shadowIds.has(it.id)}
+          shadowSize={quality.spotShadow}
+          allowBeam={beamIds.has(it.id)}
+          onSelect={stableSelect} registerRef={registerRef} />
       ))}
-      <Atmosphere scene={scene} rigLux={rigLux} />
+      <Atmosphere scene={scene} rigLux={rigLux} particleScale={quality.particles} />
+      <FpsMonitor onFps={onFps} />
       <Controls autoRotate={autoRotate} targetY={2.6} />
       {onMoveItem && (
         <Gizmo object={gizmoObj}
@@ -956,12 +1130,46 @@ function Studio3DInner(props: Studio3DProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const tlRef = useRef<gsap.core.Timeline | null>(null);
   const proxyRef = useRef({ p: 0 });
+  const lastScrub = useRef(-1);
   const cbRef = useRef({ onScrub, onEnded, length });
   cbRef.current = { onScrub, onEnded, length };
   const playingRef = useRef(playing);
   playingRef.current = playing;
   const reduced = reducedMotion();
   const isPhone = typeof window !== "undefined" && window.innerWidth < 640;
+  /* Quality: Auto starts High on desktop / Balanced on phone, then the
+     FPS monitor steps it down below ~45 fps and back up with headroom. */
+  const [qualityMode, setQualityMode] = useState<QualityMode>(storedQuality);
+  const [autoTier, setAutoTier] = useState<Tier>(isPhone ? "balanced" : "high");
+  const [fps, setFps] = useState<number | null>(null);
+  const tier: Tier = qualityMode === "auto" ? autoTier : qualityMode;
+  const fpsStreak = useRef({ low: 0, high: 0 });
+  const onFps = useMemo(() => (value: number) => {
+    setFps((prev) => (prev === value ? prev : value));
+    setAutoTier((current) => {
+      const idx = TIER_ORDER.indexOf(current);
+      if (value < 45) {
+        fpsStreak.current.low += 1; fpsStreak.current.high = 0;
+        if (fpsStreak.current.low >= 2 && idx > 0) {
+          fpsStreak.current.low = 0;
+          return TIER_ORDER[idx - 1] ?? current;
+        }
+      } else if (value >= 57) {
+        fpsStreak.current.high += 1; fpsStreak.current.low = 0;
+        const cap = isPhone ? 1 : 2;
+        if (fpsStreak.current.high >= 4 && idx < cap) {
+          fpsStreak.current.high = 0;
+          return TIER_ORDER[idx + 1] ?? current;
+        }
+      } else { fpsStreak.current = { low: 0, high: 0 }; }
+      return current;
+    });
+  }, [isPhone]);
+  const pickQuality = (mode: QualityMode) => {
+    setQualityMode(mode);
+    fpsStreak.current = { low: 0, high: 0 };
+    try { localStorage.setItem(QUALITY_KEY, mode); } catch { /* private mode */ }
+  };
 
   /* GSAP cinematic move: one timeline easing the shared playback clock.
      Keyframes (written by the move preset) interpolate position/aim in
@@ -976,7 +1184,12 @@ function Studio3DInner(props: Studio3DProps) {
     const tl = gsap.timeline({
       paused: true,
       repeat: loop ? -1 : 0,
-      onUpdate: () => cbRef.current.onScrub(proxy.p * cbRef.current.length),
+      onUpdate: () => {
+        const t = proxy.p * cbRef.current.length;
+        if (Math.abs(t - lastScrub.current) < 0.004 && proxy.p < 1) return;
+        lastScrub.current = t;
+        cbRef.current.onScrub(t);
+      },
       onComplete: () => { if (!loop) cbRef.current.onEnded(); },
     });
     tl.fromTo(proxy, { p: proxy.p }, {
@@ -986,29 +1199,35 @@ function Studio3DInner(props: Studio3DProps) {
     });
     tlRef.current = tl;
     if (playingRef.current) tl.play();
-    /* Transport clock, same lifecycle as the timeline: advance the
-       GSAP timeline by real elapsed time while playing. Browsers
-       throttle requestAnimationFrame in background/headless contexts,
-       which would freeze the move; setting progress keeps the GSAP
-       ease/keyframe sync while guaranteeing playback. If GSAP's own
-       ticker is already ahead, rebase instead of double-advancing. */
+    /* Watchdog only: GSAP's own rAF ticker is the single animation
+       loop. This slow interval just rescues playback when the browser
+       throttles rAF (background/headless) — it never competes with
+       the ticker while frames are flowing. */
     let baseP = tl.progress();
     let baseT = performance.now();
+    let lastP = tl.progress();
     const tickId = window.setInterval(() => {
-      gsap.ticker.tick();
       const now = performance.now();
-      if (!playingRef.current) { baseP = tl.progress(); baseT = now; return; }
-      if (tl.paused()) tl.play();
+      if (!playingRef.current) { baseP = tl.progress(); baseT = now; lastP = tl.progress(); return; }
       const dur = Math.max(0.1, tl.duration());
       const target = baseP + (now - baseT) / 1000 / dur;
-      if (tl.progress() >= target - 0.001) { baseP = tl.progress(); baseT = now; return; }
+      /* Ticker alive (progress moved on its own): rebase and stay out
+         of the way. Only intervene when progress is frozen while
+         real time passes — the throttled-rAF case. */
+      if (tl.progress() > lastP + 0.0005 || tl.progress() >= target - 0.35 / dur) {
+        if (tl.progress() > lastP + 0.0005) { baseP = tl.progress(); baseT = now; }
+        lastP = tl.progress();
+        return;
+      }
+      gsap.ticker.tick();
+      if (tl.paused()) tl.play();
       if (target >= 1) {
         if (loop) { tl.progress(target % 1); baseP = target % 1; baseT = now; }
         else tl.progress(1);
         return;
       }
       tl.progress(target);
-    }, 50);
+    }, 250);
     return () => {
       window.clearInterval(tickId);
       tl.kill();
@@ -1043,13 +1262,18 @@ function Studio3DInner(props: Studio3DProps) {
       <WebGLBoundary>
         <Canvas
           key={viewNonce}
-          shadows="percentage"
-          dpr={isPhone ? [1, 1.5] : [1, 2]}
+          shadows
+          dpr={[1, TIERS[tier].dpr]}
           camera={{ position: camPos, fov: 42, near: 0.5, far: 320 }}
-          gl={{ antialias: true, powerPreference: "high-performance" }}
+          gl={{ antialias: true, powerPreference: "high-performance", stencil: false }}
           onCreated={({ gl }) => {
             gl.shadowMap.enabled = true;
-            gl.shadowMap.type = THREE.PCFShadowMap;
+            gl.shadowMap.type = TIERS[tier].soft
+              ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+            /* Cached shadow maps: SceneRoot flags needsUpdate only
+               when the set changes, so orbiting stays smooth. */
+            gl.shadowMap.autoUpdate = false;
+            gl.shadowMap.needsUpdate = true;
             gl.toneMapping = THREE.ACESFilmicToneMapping;
             gl.toneMappingExposure = 1.28;
             gl.outputColorSpace = THREE.SRGBColorSpace;
@@ -1059,11 +1283,33 @@ function Studio3DInner(props: Studio3DProps) {
           role="img"
         >
           <color attach="background" args={[skyFor(scene)]} />
-          <SceneRoot {...props} autoRotate={autoRotate && !reduced} />
+          <SceneRoot {...props} autoRotate={autoRotate && !reduced}
+            tier={tier} onFps={onFps} />
         </Canvas>
       </WebGLBoundary>
       <div className="absolute left-3 top-3 flex items-center gap-2 rounded-[3px] bg-black/50 py-1.5 pl-3 pr-3.5 text-[11.5px] font-bold text-[#eec27a] ring-1 ring-[#453a26]">
         3D SET · {scene.envLabel} · Three.js
+        {fps != null && (
+          <span className="font-mono text-[11px] font-semibold text-[#e8dcc2]"
+            aria-label={`3D frame rate ${fps} frames per second, ${tier} quality`}>
+            {fps} fps · {tier}
+          </span>
+        )}
+      </div>
+      <div className="absolute right-3 top-12 flex items-center gap-0.5 rounded-[3px] bg-black/55 p-1 ring-1 ring-[#453a26] sm:top-3"
+        role="group" aria-label="3D quality">
+        {(["auto", "high", "balanced", "fast"] as QualityMode[]).map((mode) => (
+          <button key={mode} type="button" aria-pressed={qualityMode === mode}
+            aria-label={`3D quality ${mode}${mode === "auto" ? " — adapts to frame rate" : ""}`}
+            title={mode === "auto"
+              ? "Auto — steps quality down if frame rate drops, up with headroom"
+              : `${mode[0]!.toUpperCase()}${mode.slice(1)} quality`}
+            className={`rounded-[3px] px-2 py-1 text-[11px] font-bold capitalize ${
+              qualityMode === mode
+                ? "bg-[#372c1b] text-[#fff7e8]"
+                : "text-[#e8dcc2] hover:bg-[#372c1b] hover:text-[#fff7e8]"}`}
+            onClick={() => pickQuality(mode)}>{mode}</button>
+        ))}
       </div>
       <span className="absolute left-3 top-12 hidden rounded-[3px] bg-black/45 px-3 py-1.5 text-[11px] font-semibold text-[#e8dcc2] ring-1 ring-[#453a26] md:block">
         Drag to orbit · scroll / pinch to zoom · click to select · drag gizmo to move
