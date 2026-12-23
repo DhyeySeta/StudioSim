@@ -14,6 +14,10 @@ import {
   transmittance, transmissionStops, volumetricBeam01, wrapFactor,
   type IlluminanceBreakdown, type KeyFill,
 } from "./lightPhysics";
+import {
+  deleteLocalModel, formatBytes, getLocalModelFiles, listLocalModels,
+  putLocalModel, renameLocalModel, type LocalModelMeta,
+} from "./localModels";
 
 const FIELDS = { saveScene:{name:{}}, resolveShareLink:{token:{}}, addReview:{author:{},text:{}}, addUser:{name:{},email:{},password:{}}, verifyUserPassword:{email:{},password:{}}, addCatalogItem:{name:{},widthFt:{},depthFt:{}}, authLogin:{email:{},password:{}}, authRegister:{name:{},email:{},password:{}} } as any;
 const SafeAreaTopScrim = (_: { backgroundColor?: string }) => null;
@@ -357,6 +361,12 @@ interface Item {
   role?: string; motivation?: string;
   /* Model pose library (cast only). "auto" = seated at furniture, else standing. */
   pose?: string;
+  /* User-imported model (kind "prop"): local-library id + format.
+     The file itself lives only in this browser's IndexedDB (never
+     uploaded — model licences often forbid sharing); w/h/height are
+     its footprint/height in feet, so Plan, 3D and gizmo all agree.
+     modelClip is the chosen animation clip name, if any. */
+  modelId?: string; modelFormat?: string; modelClip?: string;
 }
 interface SceneSettings {
   name: string; length: number; timeOfDay: string; houseLights: boolean;
@@ -1931,7 +1941,8 @@ export function validateSceneDoc(input: unknown): Doc {
     }, where);
     checkOptStrings(item, ["color", "pattern", "ownRent", "bodyId", "lensId", "bodyOwnRent",
       "lensOwnRent", "skinTone", "hairStyle", "hairColor", "outfitColor", "outfitStyle",
-      "expression", "gearId", "modifier", "gel", "lightMode", "role", "motivation", "pose"], where);
+      "expression", "gearId", "modifier", "gel", "lightMode", "role", "motivation", "pose",
+      "modelFormat", "modelId", "modelClip"], where);
     checkOptBools(item, ["lowCut", "beard", "lightOff", "solo"], where);
     if (item.lightMode !== undefined && item.lightMode !== "continuous" && item.lightMode !== "flash")
       badFile(`${where}.lightMode must be "continuous" or "flash"`);
@@ -2034,6 +2045,11 @@ export function normalizeDoc(d: Doc): Doc {
         if (merged.pattern === "cardioid" && merged.gearId === "sennheiser-mkh416") merged.pattern = "supercardioid";
       }
       if (merged.kind === "mic" && merged.gain == null) merged.gain = micById(merged.gearId).recGain;
+      if (merged.modelId != null &&
+          (typeof merged.modelId !== "string" || !merged.modelId
+            || merged.modelId.length > 100)) {
+        delete merged.modelId; delete merged.modelFormat; delete merged.modelClip;
+      }
       return clampInside(merged, scene);
     });
   /* A/B lighting slots: the items on the plan are always the active slot,
@@ -2721,6 +2737,8 @@ const hashOf = (s: string) => [...s].reduce((a, ch) => (a * 31 + ch.charCodeAt(0
     generic 4 ft default is replaced by the object's actual height. */
 function effHeight(it: Item): number {
   const L = it.label ?? "";
+  /* Imported model: its measured height wins over label guesses. */
+  if (it.modelId) return Math.max(0.05, it.height || 3);
   if (it.kind === "cast") {
     if (L.includes("Child")) return 3.6;
     if (L === "Dog") return 1.7;
@@ -2774,7 +2792,7 @@ function baseZ(it: Item, items: Item[]): number {
   });
   if ((it.kind === "cast" || it.kind === "camera" || it.kind === "mic") && inside("Stage")) return 1.4;
   if (it.kind === "mic" && !it.label.includes("Boom") && near("Table", 3.2)) return 2.5;
-  if (it.kind === "prop" && (near("Table", 3) || near("Desk", 3) || near("Counter", 3))) return 2.5;
+  if (it.kind === "prop" && !it.modelId && (near("Table", 3) || near("Desk", 3) || near("Counter", 3))) return 2.5;
   return 0;
 }
 /* ---- seating: where the hips actually land ----
@@ -7413,7 +7431,7 @@ export function App() {
   const [newUser, setNewUser] = useState({ name: "", email: "", role: "reviewer" as "owner" | "reviewer" | "admin", password: "" });
   const [verifyPw, setVerifyPw] = useState({ email: "", password: "" });
   const [newCatalog, setNewCatalog] = useState({ name: "", kind: "prop" as Kind, widthFt: 2, depthFt: 2 });
-  const [renameDraft, setRenameDraft] = useState<Record<number, string>>({});
+  const [modelLabelDraft, setModelLabelDraft] = useState<Record<number, string>>({});
   const [notice, setNotice] = useState("");
   interface HistEntry { label: string; doc: string; at: number }
   const [past, setPast] = useState<HistEntry[]>([]);
@@ -7439,6 +7457,22 @@ export function App() {
   const drawPreviewRef = useRef<typeof drawPreview>(null);
   const setDrawPreview = (v: typeof drawPreview) => { drawPreviewRef.current = v; setDrawPreviewState(v); };
   const importRef = useRef<HTMLInputElement | null>(null);
+  /* Blender model import: hidden file input + busy/error state. */
+  const modelImportRef = useRef<HTMLInputElement | null>(null);
+  const [importingModel, setImportingModel] = useState("");
+  const [importModelError, setImportModelError] = useState("");
+  /* Local model library (IndexedDB on this device only). modelUrls
+     holds blob URLs for models placed on the set, loaded on demand. */
+  const [localModels, setLocalModels] = useState<LocalModelMeta[]>([]);
+  const [modelUrls, setModelUrls] = useState<Record<string,
+    { url: string; files: Record<string, string> }>>({});
+  const [renamingModelId, setRenamingModelId] = useState<string | null>(null);
+  const [localModelNameDraft, setLocalModelNameDraft] = useState("");
+  const refreshLocalModels = useCallback(async () => {
+    try { setLocalModels(await listLocalModels()); }
+    catch { /* IndexedDB unavailable (private mode) — library stays empty */ }
+  }, []);
+  useEffect(() => { void refreshLocalModels(); }, [refreshLocalModels]);
 
   const { scene, items, shots, keys } = doc;
   const cameras = useMemo(() => items.filter((i) => i.kind === "camera"), [items]);
@@ -7660,6 +7694,138 @@ export function App() {
     setSelectedId(placed.id);
     if (e.kind === "camera") setVfCamId(it.id);
     flash(`${it.label} added — drag it into place.`);
+  };
+
+  /* ---- imported local models ----
+     The user's own downloaded models stay on this device (IndexedDB,
+     never uploaded — their licences commonly forbid sharing). A
+     placed model is a normal prop item carrying modelId: Plan
+     footprint, 3D mesh, gizmo, undo and save all treat it like any
+     other object. Character-sized models auto-normalise to 1.75 m
+     tall; oversized models scale down to fit the room once, at
+     placement; inspector scale controls take it from there. */
+  const placeImportedModel = (model: LocalModelMeta) => {
+    const fit = Math.min(1,
+      (scene.roomL * 0.85) / Math.max(0.05, model.widthFt),
+      (scene.roomW * 0.85) / Math.max(0.05, model.depthFt),
+      (scene.roomH * 0.98) / Math.max(0.05, model.heightFt));
+    const r2 = (v: number) => Math.max(0.05, Math.round(v * fit * 100) / 100);
+    const n = items.filter((i) => i.modelId).length;
+    const base = mkItem(
+      { label: model.name, kind: "prop", w: r2(model.widthFt), h: r2(model.depthFt), glyph: "◆" },
+      (n % 3 - 1) * 3, (n % 2) * 3 - 1.5);
+    const it: Item = {
+      ...base, label: model.name, height: r2(model.heightFt),
+      price: 0, rentPrice: 0, ownRent: "own",
+      modelId: model.id, modelFormat: model.format,
+    };
+    const placed = clampInside(it, scene);
+    pushHistory(`Import model ${model.name}`);
+    setDoc((d) => ({ ...d, items: [...d.items, placed] }));
+    setSelectedId(placed.id);
+    setViewport("3d");
+    setMobilePanel("plan");
+    return fit;
+  };
+  const importModelFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files as ArrayLike<File>);
+    if (list.length === 0) return;
+    if (!canEdit) {
+      setImportModelError("Reviewers can view, comment and approve — sign in as the Owner to import models.");
+      return;
+    }
+    setImportModelError("");
+    const { parseModelFile, formatOf, isSideFile, unsupportedMessage, WARN_MODEL_BYTES } =
+      await import("./importModel");
+    const mains = list.filter((f) => formatOf(f.name));
+    const sides = list.filter((f) => isSideFile(f.name));
+    const unsupported = list.filter((f) => !formatOf(f.name) && !isSideFile(f.name));
+    if (mains.length === 0) {
+      const msg = unsupported.length
+        ? unsupportedMessage(unsupported[0]!.name)
+        : "Select a model file — .glb (best), .gltf, .fbx, or .obj together with its .mtl and textures.";
+      setImportModelError(msg); flash(msg);
+      return;
+    }
+    for (const file of mains) {
+      setImportingModel(file.name);
+      try {
+        /* Side files (.mtl/.bin/textures) belong to the model whose
+           name they share; with one model selected, all of them do. */
+        const stem = file.name.replace(/\.[^.]+$/, "").toLowerCase();
+        const ownSides = mains.length === 1 ? sides
+          : sides.filter((f) => f.name.toLowerCase().startsWith(stem));
+        const parsed = await parseModelFile(file, ownSides);
+        /* Character-sized model → normalise to 1.75 m (5.74 ft) tall
+           so downloaded people stand at believable height whatever
+           units/scale the pack used. */
+        let { widthFt, depthFt, heightFt } = parsed;
+        let normalised = false;
+        if (heightFt >= 3.5 && heightFt <= 8.5
+            && widthFt <= heightFt && depthFt <= heightFt) {
+          const k = 5.74 / heightFt;
+          widthFt = Math.round(widthFt * k * 100) / 100;
+          depthFt = Math.round(depthFt * k * 100) / 100;
+          heightFt = 5.74;
+          normalised = true;
+        }
+        const name = (file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim()
+          || "Imported model").slice(0, 80);
+        const sizeBytes = file.size + ownSides.reduce((sum, f) => sum + f.size, 0);
+        const meta: LocalModelMeta = {
+          id: `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+          name, fileName: file.name, format: parsed.format, sizeBytes,
+          triangles: parsed.triangles, animations: parsed.animations,
+          clipNames: parsed.clipNames, widthFt, depthFt, heightFt,
+          createdAt: Date.now(),
+        };
+        await putLocalModel(meta, [
+          { name: file.name, blob: file },
+          ...ownSides.map((f) => ({ name: f.name, blob: f })),
+        ]);
+        await refreshLocalModels();
+        const fit = placeImportedModel(meta);
+        flash(`${name} imported to My Models on this device — ${widthFt} × ${depthFt} ft footprint, ${heightFt} ft tall${normalised ? " (character height set to 1.75 m)" : ""}, ${parsed.triangles.toLocaleString("en-IN")} triangles${parsed.animations ? `, ${parsed.animations} animation clip${parsed.animations > 1 ? "s" : ""} — pick one in the inspector` : ""}${parsed.assumedCm ? " (units read as centimetres)" : ""}${fit < 1 ? `, scaled to ${Math.round(fit * 100)}% to fit this room` : ""}${sizeBytes > WARN_MODEL_BYTES ? ". Heads-up: over 50 MB — the 3D view may feel heavy on a phone; decimate in Blender if it stutters" : ""}. Drag it, or use W/E/S gizmo to move, turn and scale.`);
+      } catch (err) {
+        const msg = errText(err, `Could not import “${file.name}”.`);
+        setImportModelError(msg);
+        flash(msg);
+      }
+    }
+    if (unsupported.length) {
+      const msg = unsupportedMessage(unsupported[0]!.name);
+      setImportModelError(msg);
+    }
+    setImportingModel("");
+  };
+  const deleteLocalModelById = async (model: LocalModelMeta) => {
+    try {
+      await deleteLocalModel(model.id);
+      setModelUrls((prev) => {
+        const entry = prev[model.id];
+        if (entry) {
+          URL.revokeObjectURL(entry.url);
+          Object.values(entry.files).forEach((u) => URL.revokeObjectURL(u));
+        }
+        const next = { ...prev }; delete next[model.id]; return next;
+      });
+      await refreshLocalModels();
+      flash(`${model.name} deleted from this device. Items that placed it now show a placeholder box.`);
+    } catch (err) {
+      flash(`Could not delete that model: ${errText(err, "try again")}`);
+    }
+  };
+  const commitRenameModel = async (model: LocalModelMeta) => {
+    const name = localModelNameDraft.trim().slice(0, 80);
+    setRenamingModelId(null);
+    if (!name || name === model.name) return;
+    try {
+      await renameLocalModel(model.id, name);
+      await refreshLocalModels();
+      flash(`Renamed to ${name}.`);
+    } catch (err) {
+      flash(`Could not rename: ${errText(err, "try again")}`);
+    }
   };
 
   const deleteItem = (id: string) => {
@@ -8381,6 +8547,30 @@ export function App() {
   const rigAtSubject = useMemo(() => subject
     ? rigLuxAtSubject(activeLights, subject, scene) : null,
     [subject, activeLights, scene]);
+  /* Load blob URLs for local models placed on the set (from this
+     device's IndexedDB; a model imported on another device simply
+     has no entry here and renders as a placeholder box). */
+  const placedModelIds = useMemo(
+    () => [...new Set(items.map((i) => i.modelId).filter(Boolean))] as string[],
+    [items]);
+  useEffect(() => {
+    let live = true;
+    for (const id of placedModelIds) {
+      if (modelUrls[id]) continue;
+      void getLocalModelFiles(id).then((files) => {
+        if (!live || !files?.length) return;
+        const [main, ...rest] = files;
+        const sideUrls: Record<string, string> = {};
+        for (const f of rest)
+          sideUrls[f.name.split(/[\\/]/).pop()!.toLowerCase()] = URL.createObjectURL(f.blob);
+        setModelUrls((prev) => prev[id] ? prev : {
+          ...prev, [id]: { url: URL.createObjectURL(main!.blob), files: sideUrls },
+        });
+      }).catch(() => { /* placeholder box covers it */ });
+    }
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placedModelIds]);
   /* Real-time WebGL set (Three.js / R3F): same doc model + physics.
      Each light's candela intensity, beam angle, penumbra and colour are
      derived here from the shared engine, so the 3D illumination, Plan
@@ -8389,6 +8579,7 @@ export function App() {
     const env = envById(scene.environment);
     const subj = renderedItems.find((i) => i.kind === "cast") ?? null;
     const activeIds = new Set(activeLights.map((l) => l.id));
+    const localById = new Map(localModels.map((m) => [m.id, m] as const));
     const items3d: Item3D[] = renderedItems.map((it) => ({
       id: it.id, kind: it.kind, label: it.label, x: it.x, y: it.y,
       rot: it.rot, w: it.w, h: it.h, color: it.color,
@@ -8398,6 +8589,12 @@ export function App() {
       skinTone: it.skinTone, hairColor: it.hairColor,
       outfitColor: it.outfitColor, pose: it.pose,
       hairStyle: it.hairStyle, outfitStyle: it.outfitStyle,
+      modelId: it.modelId,
+      modelUrl: it.modelId ? modelUrls[it.modelId]?.url : undefined,
+      modelFiles: it.modelId ? modelUrls[it.modelId]?.files : undefined,
+      modelClip: it.modelClip,
+      modelFormat: it.modelId
+        ? (localById.get(it.modelId)?.format ?? it.modelFormat) : undefined,
     }));
     const lightFx: Record<string, LightFx3D> = {};
     for (const l of renderedItems.filter((i) => i.kind === "light")) {
@@ -8432,7 +8629,7 @@ export function App() {
         : ambientLux(scene),
     };
     return { items3d, lightFx, scene3d };
-  }, [renderedItems, scene, activeLights, subject, rigAtSubject]);
+  }, [renderedItems, scene, activeLights, subject, rigAtSubject, localModels, modelUrls]);
   /** Exposure meter: EV = log2(lux/2.5) against aperture/ISO/shutter,
       with flash separated — shutter moves continuous exposure only
       (below 1/200 sync), flash is set by aperture/ISO/power/distance. */
@@ -9879,6 +10076,8 @@ export function App() {
              "A virtual studio planner: design the set, lighting, camera framing and podcast acoustics on a 2D plan before spending time and money on a real set — plan the shoot before you roll."],
             ["How do I start a set?",
              "From Home, press + New Set for a blank room, pick a ready-blocked template (Templates in the navigation bar), or reopen a saved set. In the Studio, drag cast, cameras and lights from the catalog onto the plan; cones show camera view and light fall live."],
+            ["Can I import my own Blender model?",
+             "Yes. In the Studio, open Scene → Import 3D model (or drag the file onto the viewport, or use the import button under the 3D view). Best format is GLB — in Blender, File → Export → glTF 2.0 (.glb) packs textures, rig and animation into one file; .gltf and .fbx also import, and .obj works when you select its .mtl and texture files together with it. A raw .blend, .rar or .zip cannot run in a browser — extract the archive, or export the .blend as .glb first. Heavy models: decimate in Blender (aim under ~500k triangles) so the 3D view stays smooth; files over 50 MB warn, over 100 MB are refused. Characters auto-set to 1.75 m tall, animation clips play in 3D (pick one in the inspector), and the model moves, turns and scales like any set piece. Imported models are stored only in this browser on this device and are never uploaded — your downloaded packs and their licences stay yours — so they appear under My Models here, while a Reviewer opening a share code sees a placeholder box instead."],
             ["How do camera bodies and lenses work?",
              `Select a camera on the plan, then choose from ${BODIES.length} real bodies and ${LENSES.length} attachable lenses in the dropdowns. Mount compatibility and crop are checked, and field of view is computed from sensor width and focal length — change the focal length and the frame re-composes instantly (FR-04).`],
             ["What do the lighting presets and score mean?",
@@ -11225,7 +11424,7 @@ export function App() {
                           }}>Duplicate</button>
                         <button type="button" className={btn} disabled={!canEdit} aria-label={`Rename saved set ${sv.name}`}
                           aria-expanded={renameOpenId === sv.id}
-                          onClick={() => { setRenameDraft((d) => ({ ...d, [sv.id]: sv.name })); setRenameOpenId(renameOpenId === sv.id ? null : sv.id); }}>
+                          onClick={() => { setModelLabelDraft((d) => ({ ...d, [sv.id]: sv.name })); setRenameOpenId(renameOpenId === sv.id ? null : sv.id); }}>
                           Rename</button>
                         <button type="button" className={`${btn} ml-auto hover:!text-red-600`} disabled={!canEdit}
                           aria-label={`Delete saved set ${sv.name}`}
@@ -11234,7 +11433,7 @@ export function App() {
                       {renameOpenId === sv.id && (
                         <form className="ss-pop flex items-center gap-2 px-2 pb-2.5" onSubmit={async (e) => {
                           e.preventDefault();
-                          const name = (renameDraft[sv.id] ?? "").trim();
+                          const name = (modelLabelDraft[sv.id] ?? "").trim();
                           if (!name) { flash("Give the set a name first."); return; }
                           const renamedData = docDataWithName(sv.data, name);
                           if (!renamedData) { flash("That saved set could not be read, so it was not renamed."); return; }
@@ -11247,8 +11446,8 @@ export function App() {
                           } catch (err) { flash(`Could not rename that set: ${errText(err, "try again")}`); }
                         }}>
                           <input {...FIELDS.saveScene.name} aria-label={`New name for ${sv.name}`} autoFocus
-                            className="min-w-0 flex-1" value={renameDraft[sv.id] ?? ""}
-                            onChange={(e) => setRenameDraft((d) => ({ ...d, [sv.id]: e.target.value }))} />
+                            className="min-w-0 flex-1" value={modelLabelDraft[sv.id] ?? ""}
+                            onChange={(e) => setModelLabelDraft((d) => ({ ...d, [sv.id]: e.target.value }))} />
                           <button type="submit" className={btnActive}>Save name</button>
                           <button type="button" className={btn} onClick={() => setRenameOpenId(null)}>Cancel</button>
                         </form>
@@ -11638,6 +11837,15 @@ export function App() {
             <span className="text-[10.5px] font-bold leading-tight">Help</span>
           </button>
         </nav>
+      {/* Always mounted so the 3D-view import button works even when
+          the Scene catalog tab is not open. */}
+      <input ref={modelImportRef} type="file" multiple
+        accept=".glb,.gltf,.fbx,.obj,.mtl,.bin,.png,.jpg,.jpeg,.webp,model/gltf-binary,model/gltf+json"
+        className="hidden" aria-label="Choose a Blender model file to import"
+        onChange={(e) => {
+          if (e.target.files?.length) void importModelFiles(e.target.files);
+          e.target.value = "";
+        }} />
       <div className="studio-main flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         style={{ "--left-col": leftOpen ? `${leftW}px` : "0px", "--right-col": rightOpen ? `${rightW}px` : "0px", "--left-grip": leftOpen ? "6px" : "0px", "--right-grip": rightOpen ? "6px" : "0px" } as CSSProperties}>
 
@@ -11660,6 +11868,19 @@ export function App() {
           {leftTab === "looks" && looksPanel}
           {leftTab === "scene" && (
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {/* Import entry point at the top of the Scene panel — the
+              full card + library live under Add to set below. */}
+          <div className="border-b border-[var(--border)] px-3.5 py-3">
+            <button type="button" disabled={!canEdit || !!importingModel}
+              aria-label="Import a 3D model from the Scene panel"
+              className="w-full rounded-[3px] bg-gradient-to-r from-[#2c1a33] to-[#571f3d] px-3 py-2.5 text-[13px] font-bold text-[#ffd98a] shadow-[0_4px_12px_rgba(60,24,60,0.35)] transition hover:brightness-110 disabled:opacity-45"
+              onClick={() => modelImportRef.current?.click()}>
+              {importingModel ? `Importing ${importingModel}…` : "⬆ Import 3D model"}
+            </button>
+            <p className="pt-1.5 text-center text-[11px] font-medium text-[var(--dim)]">
+              .glb best · .gltf / .fbx / .obj bhi · stays on this device
+            </p>
+          </div>
           {sceneControls}
           <div className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--surface)] px-3.5 pb-3 pt-4">
             <div className="mb-2.5 flex items-baseline justify-between">
@@ -11695,6 +11916,110 @@ export function App() {
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 pt-2.5">
             <div>
+              {/* Import your own downloaded model — GLB best (packed
+                  textures/rig/animation), FBX and OBJ+MTL also work.
+                  Stored locally in IndexedDB, never uploaded. */}
+              <div className="mb-3 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[var(--surface2)]/60 p-3">
+                <button type="button" disabled={!canEdit || !!importingModel}
+                  aria-label="Import a 3D model file"
+                  className="w-full rounded-[3px] bg-gradient-to-r from-[#2c1a33] to-[#571f3d] px-3 py-2.5 text-[13px] font-bold text-[#ffd98a] shadow-[0_4px_12px_rgba(60,24,60,0.35)] transition hover:brightness-110 disabled:opacity-45"
+                  onClick={() => modelImportRef.current?.click()}>
+                  {importingModel ? `Importing ${importingModel}…` : "⬆ Import 3D model"}
+                </button>
+                <p className="pt-2 text-[11.5px] leading-snug text-[var(--dim)]">
+                  Apna downloaded model yahi add karo — character, camera, light, kuch bhi.
+                  Blender se <strong className="text-[var(--text)]">File → Export → glTF 2.0 (.glb)</strong> best
+                  hai — textures, rig aur animation saath aate hain. .fbx bhi chalega;
+                  .obj ke saath uski .mtl + texture files ek saath select karo.
+                  Raw .blend / .rar / .zip browser mein nahi chalta — pehle extract/export karo.
+                  Ya file ko seedha viewport par drag-drop kar do.
+                </p>
+                <p className="pt-1.5 text-[11.5px] font-semibold leading-snug text-[var(--accent)]">
+                  Imported models stay on this device only — never uploaded,
+                  so your downloaded packs and their licences stay yours.
+                </p>
+                <details className="pt-2 text-[11.5px] leading-snug text-[var(--dim)]">
+                  <summary className="cursor-pointer font-bold text-[var(--text)]">
+                    Blender se GLB kaise export karein?
+                  </summary>
+                  <ol className="list-decimal space-y-1 pl-4 pt-1.5">
+                    <li>Model Blender mein kholo (.blend ya downloaded pack).</li>
+                    <li>Heavy model hai to Decimate modifier se triangles kam karo
+                      (aim under ~500k) aur textures 1k–2k rakho — warna 3D view slow hoga.</li>
+                    <li><strong className="text-[var(--text)]">File → Export → glTF 2.0 (.glb)</strong> —
+                      “Include” mein animations on rakho agar clips chahiye.</li>
+                    <li>Wo .glb yahan import karo. Character auto 1.75 m height par set
+                      ho jayega; inspector se scale slider se badal sakte ho.</li>
+                    <li>.rar/.zip pack hai? Pehle extract karo, phir andar ki .glb/.fbx
+                      (ya .obj + .mtl + textures saath mein) select karo.</li>
+                  </ol>
+                </details>
+                {importModelError && (
+                  <p role="alert" className="mt-2 rounded-[3px] bg-red-50 px-2.5 py-2 text-[12px] font-medium leading-snug text-red-800 ring-1 ring-red-200">
+                    {importModelError}
+                  </p>
+                )}
+              </div>
+              {localModels.length > 0 && (
+                <div className="mb-3">
+                  <div className={`${panelTitle} flex items-baseline justify-between px-1.5 pb-1.5`}>
+                    <span>My Models</span>
+                    <span className="font-sans text-[10.5px] font-semibold normal-case tracking-normal text-[var(--dim)]">
+                      {localModels.length} on this device · {formatBytes(localModels.reduce((sum, m) => sum + m.sizeBytes, 0))}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {localModels
+                      .filter((m) => !catalogQuery.trim()
+                        || m.name.toLowerCase().includes(catalogQuery.trim().toLowerCase()))
+                      .map((m) => (
+                        <div key={m.id}
+                          className="group flex w-full items-center gap-2.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 hover:border-[var(--border-strong)]">
+                          <span aria-hidden className="grid h-9 w-11 shrink-0 place-items-center rounded-[4px] bg-[#2c1a33] font-mono text-[10px] font-bold uppercase tracking-wide text-[#ffd98a]">
+                            {m.format}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            {renamingModelId === m.id ? (
+                              <input aria-label={`Model label for ${m.name}`} autoFocus
+                                className="w-full !py-1 text-[13px] font-semibold"
+                                value={localModelNameDraft}
+                                onChange={(e) => setLocalModelNameDraft(e.target.value)}
+                                onBlur={() => void commitRenameModel(m)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") void commitRenameModel(m);
+                                  if (e.key === "Escape") setRenamingModelId(null);
+                                }} />
+                            ) : (
+                              <span className="block truncate text-[13.5px] font-semibold leading-tight">{m.name}</span>
+                            )}
+                            <span className="block whitespace-nowrap text-[10.5px] font-medium text-[var(--dim)]">
+                              {m.widthFt} × {m.depthFt} ft · {m.heightFt} ft tall · {formatBytes(m.sizeBytes)}
+                              {m.animations > 0 ? ` · ${m.animations} clip${m.animations > 1 ? "s" : ""}` : ""}
+                            </span>
+                          </span>
+                          <button type="button" disabled={!canEdit}
+                            aria-label={`Add my model ${m.name} to the set`}
+                            title={`Add ${m.name} to the set`}
+                            className="grid h-7 w-7 shrink-0 place-items-center rounded-[3px] bg-[var(--accent-soft)] text-[15px] font-bold text-[var(--accent)] disabled:opacity-40"
+                            onClick={() => {
+                              const fit = placeImportedModel(m);
+                              flash(`${m.name} added${fit < 1 ? ` at ${Math.round(fit * 100)}% to fit this room` : ""} — drag it into place.`);
+                            }}>+</button>
+                          <button type="button" disabled={!canEdit}
+                            aria-label={`Rename my model ${m.name}`}
+                            title={`Rename ${m.name}`}
+                            className="shrink-0 px-1 text-[13px] text-[var(--dim)] hover:text-[var(--text)] disabled:opacity-40"
+                            onClick={() => { setRenamingModelId(m.id); setLocalModelNameDraft(m.name); }}>✎</button>
+                          <button type="button" disabled={!canEdit}
+                            aria-label={`Delete my model ${m.name} from this device`}
+                            title={`Delete ${m.name} from this device`}
+                            className="shrink-0 px-1 text-[var(--dim)] hover:text-red-600 disabled:opacity-40"
+                            onClick={() => void deleteLocalModelById(m)}>✕</button>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
               {LIBRARY.map((cat) => {
                 const q = catalogQuery.trim().toLowerCase();
                 const entries = q ? cat.entries.filter((e) => e.label.toLowerCase().includes(q))
@@ -11774,7 +12099,8 @@ export function App() {
                   </div>
                 </div>
               )}
-              {catalogQuery.trim() && LIBRARY.every((c) => !c.entries.some((e) => e.label.toLowerCase().includes(catalogQuery.trim().toLowerCase()))) && (
+              {catalogQuery.trim() && LIBRARY.every((c) => !c.entries.some((e) => e.label.toLowerCase().includes(catalogQuery.trim().toLowerCase())))
+                && !(localModels.some((m) => m.name.toLowerCase().includes(catalogQuery.trim().toLowerCase()))) && (
                 <p className="px-2 py-5 text-center text-[13px] leading-relaxed text-[var(--dim)]">
                   Nothing matches “{catalogQuery}”.<br />Try “camera”, “light” or “sofa”.</p>
               )}
@@ -11819,7 +12145,13 @@ export function App() {
           onPointerDown={startPanelResize("left")} onDoubleClick={() => setLeftW(248)} />
 
         {/* center viewport — Plan / 3D / Frame, pro-editor style */}
-        <section aria-label="Viewport — plan, 3D and frame" data-col="3" className={`${mobilePanel === "plan" ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col p-2.5 lg:flex lg:p-3.5 lg:pl-2`}>
+        <section aria-label="Viewport — plan, 3D and frame" data-col="3" className={`${mobilePanel === "plan" ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col p-2.5 lg:flex lg:p-3.5 lg:pl-2`}
+          onDragOver={(e) => { if (e.dataTransfer.files.length) e.preventDefault(); }}
+          onDrop={(e) => {
+            if (!e.dataTransfer.files.length) return;
+            e.preventDefault();
+            void importModelFiles(e.dataTransfer.files);
+          }}>
           <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
           {/* Cinematic location picker — any place, not just a studio */}
           <div className="order-1 flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] lg:order-3 lg:basis-full [&::-webkit-scrollbar]:hidden" role="group" aria-label="Cinematic environment — choose a location">
@@ -12204,7 +12536,13 @@ export function App() {
                     ? `${selected.label} selected — drag it or the gizmo to move, W/E/S switch move/turn/scale, F focuses it, orbit pivots on it.`
                     : "Click any object to select it — drag to orbit, right-drag to pan, scroll to zoom, double-click an object to focus it."}
                 </span>
-                <span className="ml-auto font-mono text-[11px] font-semibold text-[var(--accent)]">
+                <button type="button" disabled={!canEdit || !!importingModel}
+                  aria-label="Import a 3D model into this set"
+                  className="ml-auto shrink-0 rounded-[3px] bg-gradient-to-r from-[#2c1a33] to-[#571f3d] px-3 py-1.5 text-[12px] font-bold text-[#ffd98a] transition hover:brightness-110 disabled:opacity-45"
+                  onClick={() => modelImportRef.current?.click()}>
+                  {importingModel ? "Importing…" : "⬆ Import 3D model"}
+                </button>
+                <span className="font-mono text-[11px] font-semibold text-[var(--accent)]">
                   Real-time WebGL · Three.js lights + GSAP moves · Future Scope demo
                 </span>
               </div>
@@ -12466,7 +12804,7 @@ export function App() {
                     </figcaption>
                   </figure>
                   <h2 className="font-display text-[21px] tracking-[0.03em]">{selected.label}</h2>
-                  <p className="mb-3.5 mt-0.5 inline-flex rounded-[3px] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent)]">{selected.kind}</p>
+                  <p className="mb-3.5 mt-0.5 inline-flex rounded-[3px] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent)]">{selected.modelId ? `imported model · ${selected.modelFormat ?? "glb"}` : selected.kind}</p>
                   <div className="grid grid-cols-2 gap-2.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5 text-[12.5px] font-medium">
                     <label className="col-span-2">Name
                       <input aria-label="Item name" className="mt-0.5 w-full" value={selected.label}
@@ -12498,6 +12836,98 @@ export function App() {
                         value={selected.height} onChange={(e) => updateItem(selected.id, { height: Math.max(0.5, Number(e.target.value)) })} /></label>
                     </>)}
                   </div>
+                  {selected.modelId != null && (() => {
+                    const lib = localModels.find((m) => m.id === selected.modelId);
+                    const scaleBy = (f: number) => {
+                      pushHistory(`Scale ${selected.label}`);
+                      updateItem(selected.id, {
+                        w: Math.max(0.05, Math.round(selected.w * f * 100) / 100),
+                        h: Math.max(0.05, Math.round(selected.h * f * 100) / 100),
+                        height: Math.max(0.05, Math.round(selected.height * f * 100) / 100),
+                      });
+                    };
+                    const scalePct = lib
+                      ? Math.round((selected.height / Math.max(0.05, lib.heightFt)) * 100) : 100;
+                    return (
+                    <div className="mt-3.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5 text-[12.5px]">
+                      <div className={panelTitle}>My imported model · this device only</div>
+                      {lib ? (
+                        <p className="mt-2 leading-snug text-[var(--dim)]">
+                          {lib.fileName} · {lib.format.toUpperCase()} · {formatBytes(lib.sizeBytes)} · {lib.triangles.toLocaleString("en-IN")} triangles
+                          {lib.animations > 0 && <> · {lib.animations} animation clip{lib.animations > 1 ? "s" : ""}</>}
+                          <br />Library size {lib.widthFt} × {lib.depthFt} ft footprint, {lib.heightFt} ft tall.
+                          Now {selected.w} × {selected.h} ft, {selected.height} ft tall ({scalePct}%).
+                        </p>
+                      ) : (
+                        <p className="mt-2 leading-snug text-[var(--dim)]">
+                          This model is not on this device (imported models never
+                          upload, so another phone/browser will not have the file),
+                          and 3D shows a placeholder box at its footprint.
+                          Import the file here to bring the mesh back.
+                        </p>
+                      )}
+                      {lib && lib.clipNames.length > 0 && (
+                        <label className="mt-3 block font-semibold">Animation clip
+                          <select aria-label={`Animation clip for ${selected.label}`}
+                            className="mt-1 w-full" disabled={!canEdit}
+                            value={selected.modelClip && lib.clipNames.includes(selected.modelClip)
+                              ? selected.modelClip : ""}
+                            onChange={(e) => updateItem(selected.id,
+                              { modelClip: e.target.value || undefined })}>
+                            <option value="">Auto (idle if present, else first)</option>
+                            {lib.clipNames.map((c) => (
+                              <option key={c} value={c}>{c}</option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {lib && (
+                        <label className="mt-3 block font-semibold">
+                          Scale · {scalePct}%
+                          <input type="range" min={10} max={300} step={1}
+                            aria-label={`Scale ${selected.label} percent`}
+                            className="w-full" disabled={!canEdit} value={Math.min(300, Math.max(10, scalePct))}
+                            onChange={(e) => {
+                              const f = Number(e.target.value) / 100;
+                              updateItem(selected.id, {
+                                w: Math.max(0.05, Math.round(lib.widthFt * f * 100) / 100),
+                                h: Math.max(0.05, Math.round(lib.depthFt * f * 100) / 100),
+                                height: Math.max(0.05, Math.round(lib.heightFt * f * 100) / 100),
+                              });
+                            }} />
+                        </label>
+                      )}
+                      <div className="mt-3 flex flex-wrap gap-1.5">
+                        <button type="button" disabled={!canEdit} className={btn}
+                          aria-label={`Scale ${selected.label} to half size`}
+                          onClick={() => scaleBy(0.5)}>½× size</button>
+                        <button type="button" disabled={!canEdit} className={btn}
+                          aria-label={`Scale ${selected.label} to double size`}
+                          onClick={() => scaleBy(2)}>2× size</button>
+                        {lib && (
+                          <button type="button" disabled={!canEdit} className={btn}
+                            aria-label={`Reset ${selected.label} to its library size`}
+                            onClick={() => {
+                              pushHistory(`Reset size ${selected.label}`);
+                              updateItem(selected.id, {
+                                w: lib.widthFt, h: lib.depthFt, height: lib.heightFt,
+                              });
+                            }}>Reset size</button>
+                        )}
+                        <button type="button" disabled={!canEdit} className={btn}
+                          aria-label={`View ${selected.label} in the 3D viewport`}
+                          onClick={() => { setViewport("3d"); setMobilePanel("plan"); }}>
+                          View in 3D</button>
+                      </div>
+                      <p className="mt-2 leading-snug text-[var(--dim)]">
+                        Move, turn and scale it like any set piece — drag on the
+                        plan, or W / E / S gizmo in 3D. Its place on the set saves,
+                        but the model file itself stays on this device — Reviewers
+                        opening a share code see a placeholder box, not your model.
+                      </p>
+                    </div>
+                    );
+                  })()}
                   {selected.kind === "camera" && (() => {
                     const body = bodyById(selected.bodyId);
                     const lens = lensById(selected.lensId);
@@ -13713,12 +14143,12 @@ export function App() {
                           Updated {new Date(s.updated_at).toLocaleString()}</span>
                       </button>
                       <input {...FIELDS.saveScene.name} aria-label={`Rename ${s.name}`} placeholder="Rename…" className="w-28"
-                        value={renameDraft[s.id] ?? ""}
-                        onChange={(e) => setRenameDraft((r) => ({ ...r, [s.id]: e.target.value }))} />
+                        value={modelLabelDraft[s.id] ?? ""}
+                        onChange={(e) => setModelLabelDraft((r) => ({ ...r, [s.id]: e.target.value }))} />
                       <button type="button" className={btn} aria-label={`Save rename for ${s.name}`}
-                        disabled={!canEdit || !renameDraft[s.id]?.trim()}
+                        disabled={!canEdit || !modelLabelDraft[s.id]?.trim()}
                         onClick={async () => {
-                          const name = renameDraft[s.id]!.trim();
+                          const name = modelLabelDraft[s.id]!.trim();
                           const renamedData = docDataWithName(s.data, name);
                           if (!renamedData) { flash("That saved set could not be read, so it was not renamed."); return; }
                           try {
@@ -13727,7 +14157,7 @@ export function App() {
                                otherwise the next autosave reverts the rename. */
                             if (savedId === s.id) updateScene({ name });
                             rememberRecent(s.id, name);
-                            setRenameDraft((r) => ({ ...r, [s.id]: "" }));
+                            setModelLabelDraft((r) => ({ ...r, [s.id]: "" }));
                             queryClient.invalidateQueries({ queryKey: ["scenes"] });
                             flash(`Renamed to “${name}”.`);
                           } catch (err) { flash(`Could not rename that set: ${errText(err, "try again")}`); }

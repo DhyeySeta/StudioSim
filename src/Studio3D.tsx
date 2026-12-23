@@ -40,7 +40,7 @@ import gsap from "gsap";
 import { useGSAP } from "@gsap/react";
 import { atmosphereSigma, volumetricBeam01 } from "./lightPhysics";
 import {
-  RoomEnvironmentLighting, StudioBackdropModel, StudioCameraModel,
+  ImportedModel, RoomEnvironmentLighting, StudioBackdropModel, StudioCameraModel,
   StudioDressing, StudioGripModel, StudioLightModel, StudioMicModel,
   StudioPersonModel, StudioPropModel, pbrTextures,
   type DetailTier, type PersonVariant,
@@ -83,6 +83,11 @@ export interface Item3D {
   color: string; heightFt: number; focal: number;
   modifier?: string; gearId?: string; skinTone?: string; hairColor?: string;
   outfitColor?: string; pose?: string; hairStyle?: string; outfitStyle?: string;
+  /** User-imported model (local IndexedDB): blob URL + format, when
+      placed. modelFiles maps side-file basenames (.mtl/.bin/textures)
+      to blob URLs; modelClip picks the animation clip by name. */
+  modelId?: string; modelUrl?: string; modelFormat?: string;
+  modelFiles?: Record<string, string>; modelClip?: string;
 }
 export interface LightFx3D {
   color: string; beamDeg: number; lux1mEff: number;
@@ -1103,7 +1108,8 @@ const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castSh
     return () => registerRef(it.id, null);
   }, [it.id, registerRef, it.kind, it.label, it.modifier, detail]);
   const labelY = it.kind === "cast" ? it.heightFt + 0.9
-    : it.kind === "light" || it.kind === "camera" ? it.heightFt + 1.7 : null;
+    : it.kind === "light" || it.kind === "camera" ? it.heightFt + 1.7
+    : it.modelId ? it.heightFt + 0.9 : null;
   return (
     <group ref={groupRef} position={[it.x, 0, it.y]}
       rotation={[0, rotYOf(it.rot), 0]}
@@ -1129,8 +1135,10 @@ const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castSh
       {it.kind === "light" && <LightFixture it={it} fx={fx} fog={fog} detail={detail}
         castShadow={castShadow} shadowSize={shadowSize} allowBeam={allowBeam} />}
       {it.kind === "camera" && <CameraRig it={it} selected={selected} detail={detail} />}
-      {it.kind !== "cast" && it.kind !== "light" && it.kind !== "camera" &&
-        <SetPiece it={it} detail={detail} phase={phase} />}
+      {it.modelId
+        ? <ImportedModel it={it} />
+        : it.kind !== "cast" && it.kind !== "light" && it.kind !== "camera" &&
+          <SetPiece it={it} detail={detail} phase={phase} />}
       {selected && (
         <>
           <mesh position={[0, 0.06, 0]} rotation={[-Math.PI / 2, 0, 0]} name="no-shadow">
@@ -1161,7 +1169,8 @@ const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castSh
       x.modifier !== y.modifier || x.gearId !== y.gearId || x.skinTone !== y.skinTone ||
       x.hairColor !== y.hairColor || x.outfitColor !== y.outfitColor ||
       x.pose !== y.pose || x.hairStyle !== y.hairStyle ||
-      x.outfitStyle !== y.outfitStyle) return false;
+      x.outfitStyle !== y.outfitStyle || x.modelId !== y.modelId || x.modelUrl !== y.modelUrl ||
+      x.modelFormat !== y.modelFormat || x.modelClip !== y.modelClip || x.modelFiles !== y.modelFiles) return false;
   const f = a.fx, g = b.fx;
   if (!f || !g) return f === g;
   return f.color === g.color && f.beamDeg === g.beamDeg &&

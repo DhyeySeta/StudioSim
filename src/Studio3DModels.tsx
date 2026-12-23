@@ -13,6 +13,9 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
+import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
+import { MTLLoader } from "three/addons/loaders/MTLLoader.js";
 import { RGBELoader } from "three/addons/loaders/RGBELoader.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import type { Item3D, LightFx3D, Scene3D } from "./Studio3D";
@@ -20,15 +23,16 @@ import type { Item3D, LightFx3D, Scene3D } from "./Studio3D";
    the site footer + Help. Bundled locally (lazy-loaded per model on
    first use); emissive materials are recoloured/rescaled at runtime to
    follow StudioSim's light physics (a modification, noted in credits). */
-import { clapperboardUrl, boomMicUrl, softboxUrl, fresnelUrl, cStandFlagUrl, dollyUrl, jibUrl, gimbalUrl, ledPanelUrl, teleprompterUrl, reflectorUrl, ringLightUrl } from "./assets/models";
-import { peopleManHoodieUrl, peopleWomanDenimUrl, peopleManFlannelUrl, peopleWomanSweaterUrl } from "./assets/people";
-import { woodDiffUrl, woodNorUrl, woodRoughUrl, concreteDiffUrl, concreteNorUrl, plasterDiffUrl, fabricDiffUrl, studioHdriUrl, outdoorHdriUrl } from "./assets/textures";
 /* Rigged casual people by vinish.dev, CC BY 4.0 (credit in footer + Help):
    man/woman variants with Idle/Walk/Run clips, ~14-16k triangles each,
    real heights in metres. Skin/outfit/hair materials are tinted at
    runtime from the editor's model-look colours (a modification). */
 /* Poly Haven CC0 PBR textures (512px downscales of the 1k maps) and
    CC0 HDRIs (512x256 downscales of the 1k .hdr) — credit in Help. */
+
+import { clapperboardUrl, boomMicUrl, softboxUrl, fresnelUrl, cStandFlagUrl, dollyUrl, jibUrl, gimbalUrl, ledPanelUrl, teleprompterUrl, reflectorUrl, ringLightUrl } from "./assets/models";
+import { peopleManHoodieUrl, peopleWomanDenimUrl, peopleManFlannelUrl, peopleWomanSweaterUrl } from "./assets/people";
+import { woodDiffUrl, woodNorUrl, woodRoughUrl, concreteDiffUrl, concreteNorUrl, plasterDiffUrl, fabricDiffUrl, studioHdriUrl, outdoorHdriUrl } from "./assets/textures";
 
 export type DetailTier = "high" | "balanced" | "fast";
 type Vec3 = [number, number, number];
@@ -1231,6 +1235,149 @@ export const GlbModel = memo(function GlbModel(props: GlbModelProps) {
   return (
     <group position={position} rotation={rotation} scale={scale}>
       <primitive object={clone} />
+    </group>
+  );
+});
+
+/* ---------------- user-imported local models ----------------
+   The user's own downloaded models live in this browser's IndexedDB
+   (never uploaded — see localModels.ts); App hands this component
+   blob URLs for the model + any side files (.mtl/.bin/textures).
+   The model is centred on the item's footprint, grounded at y=0 and
+   fitted to the item's width × height × depth in feet, so Plan
+   footprint, gizmo scale and inspector numbers always match what
+   renders. Animation: the clip picked in the inspector plays, else
+   an "idle" clip if the export has one, else the first clip. */
+interface ImportedSource { scene: THREE.Group; animations: THREE.AnimationClip[] }
+const importedCache = new Map<string, Promise<ImportedSource | null>>();
+function managerForFiles(files?: Record<string, string>): THREE.LoadingManager {
+  const manager = new THREE.LoadingManager();
+  if (files) manager.setURLModifier((url) => {
+    const base = decodeURIComponent(url.split(/[?#]/)[0] ?? url)
+      .split(/[\\/]/).pop()?.toLowerCase() ?? "";
+    return files[base] ?? url;
+  });
+  return manager;
+}
+function loadImported(url: string, format: string,
+  files?: Record<string, string>): Promise<ImportedSource | null> {
+  const key = `${format}:${url}`;
+  let pending = importedCache.get(key);
+  if (!pending) {
+    pending = (async (): Promise<ImportedSource | null> => {
+      try {
+        const manager = managerForFiles(files);
+        if (format === "fbx") {
+          const buf = await (await fetch(url)).arrayBuffer();
+          const group = new FBXLoader(manager).parse(buf, "") as THREE.Group;
+          const animations = (group as unknown as { animations?: THREE.AnimationClip[] }).animations ?? [];
+          return { scene: group, animations };
+        }
+        if (format === "obj") {
+          const loader = new OBJLoader(manager);
+          const mtlUrl = files && Object.entries(files)
+            .find(([name]) => name.endsWith(".mtl"))?.[1];
+          if (mtlUrl) {
+            const materials = new MTLLoader(manager)
+              .parse(await (await fetch(mtlUrl)).text(), "");
+            materials.preload();
+            loader.setMaterials(materials);
+          }
+          const text = await (await fetch(url)).text();
+          return { scene: loader.parse(text) as THREE.Group, animations: [] };
+        }
+        const gltf = await new GLTFLoader(manager).loadAsync(url);
+        return { scene: gltf.scene as THREE.Group, animations: gltf.animations };
+      } catch { return null; }
+    })();
+    importedCache.set(key, pending);
+  }
+  return pending;
+}
+export const ImportedModel = memo(function ImportedModel({ it }: { it: Item3D }) {
+  const url = it.modelUrl ?? "";
+  const format = it.modelFormat ?? "glb";
+  const [source, setSource] = useState<ImportedSource | null>(null);
+  const [failed, setFailed] = useState(false);
+  const gl = useThree((s) => s.gl);
+  useEffect(() => {
+    let live = true;
+    setSource(null); setFailed(false);
+    if (!url) { setFailed(true); return; }
+    loadImported(url, format, it.modelFiles).then((g) => {
+      if (!live) return;
+      if (g) setSource(g); else setFailed(true);
+    });
+    return () => { live = false; };
+    // modelFiles identity changes only when the local library reloads
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, format]);
+  const rig = useMemo(() => {
+    if (!source) return null;
+    const root = cloneSkinned(source.scene) as THREE.Group;
+    root.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        const cloned = mats.map((m) => m.clone());
+        o.material = Array.isArray(o.material) ? cloned : cloned[0]!;
+        o.castShadow = true; o.receiveShadow = true;
+      }
+    });
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const mixer = source.animations.length ? new THREE.AnimationMixer(root) : null;
+    return { root, size, center, minY: box.min.y, mixer };
+  }, [source]);
+  /* Clip selection: inspector pick → idle-like clip → first clip. */
+  useEffect(() => {
+    if (!rig?.mixer || !source) return;
+    const clips = source.animations;
+    const clip = clips.find((c) => c.name === it.modelClip)
+      ?? clips.find((c) => /idle/i.test(c.name)) ?? clips[0];
+    rig.mixer.stopAllAction();
+    if (clip) rig.mixer.clipAction(clip).reset().play();
+  }, [rig, source, it.modelClip]);
+  useEffect(() => () => {
+    if (!rig) return;
+    rig.mixer?.stopAllAction();
+    rig.root.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        mats.forEach((m) => m.dispose());
+      }
+    });
+  }, [rig]);
+  /* Shadow maps are cached — a model that finishes loading after the
+     set rendered must ask for one shadow re-render. */
+  useEffect(() => { if (rig) gl.shadowMap.needsUpdate = true; }, [rig, gl]);
+  const reduced = useMemo(() =>
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches, []);
+  useFrame((_, dt) => {
+    if (rig?.mixer && !reduced) rig.mixer.update(Math.min(dt, 0.05));
+  });
+  const W = Math.max(0.1, it.w), H = Math.max(0.1, it.heightFt), D = Math.max(0.1, it.h);
+  if (!rig) {
+    /* Loading / not-on-this-device placeholder: footprint box so the
+       blocking still reads honestly instead of vanishing. */
+    return (
+      <mesh position={[0, H / 2, 0]}>
+        <boxGeometry args={[W, H, D]} />
+        <meshStandardMaterial color={it.color} transparent
+          opacity={failed ? 0.4 : 0.55} roughness={0.9} />
+      </mesh>
+    );
+  }
+  const sx = W / Math.max(0.0001, rig.size.x);
+  const sy = H / Math.max(0.0001, rig.size.y);
+  const sz = D / Math.max(0.0001, rig.size.z);
+  return (
+    <group scale={[sx, sy, sz]}>
+      <group position={[-rig.center.x, -rig.minY, -rig.center.z]}>
+        <primitive object={rig.root} />
+      </group>
     </group>
   );
 });
