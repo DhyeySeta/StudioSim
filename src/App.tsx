@@ -15,12 +15,9 @@ import {
   type IlluminanceBreakdown, type KeyFill,
 } from "./lightPhysics";
 
-import { ph_about_set, ph_backdrop_acoustic, ph_backdrop_curtain, ph_backdrop_green, ph_backdrop_neonsign, ph_backdrop_seamless, ph_cast_actor, ph_cast_crowd, ph_cast_dog, ph_cast_model, ph_env_beach, ph_env_cafe, ph_env_desert, ph_env_forest, ph_env_neon, ph_env_rain, ph_env_rooftop, ph_env_room, ph_env_street, ph_env_studio, ph_gear_bounce, ph_gear_cinema, ph_gear_crane, ph_gear_cstand, ph_gear_dolly, ph_gear_drone, ph_gear_fresnel, ph_gear_gimbal, ph_gear_handheld, ph_gear_headphones, ph_gear_led, ph_gear_lens_prime, ph_gear_lens_tele, ph_gear_mirrorless, ph_gear_podcastmic, ph_gear_practical, ph_gear_recorder, ph_gear_ringlight, ph_gear_shotgun, ph_gear_slider, ph_gear_softbox, ph_gear_tripod, ph_gear_tubelight, ph_gear_wireless, ph_hero_filmset, ph_look_doc, ph_look_golden, ph_look_horror, ph_look_moon, ph_look_neon, ph_look_noir, ph_look_romantic, ph_look_tealorange, ph_look_vintage, ph_look_window, ph_prop_book, ph_prop_laptop, ph_prop_mug, ph_prop_phone, ph_set_bedroom, ph_set_bookshelf, ph_set_car, ph_set_kitchen, ph_set_plant, ph_set_sofa, ph_set_tree, ph_signin_neon, ph_tpl_fashion, ph_tpl_podcast, ph_tpl_portrait, ph_tpl_product, ph_tpl_stage } from "./assets/photos";
-
-// Local/GitHub build: hosted SDK field metadata + safe-area scrim are no-ops;
-// all data (incl. local-prototype auth) is in localStorage — see src/api.ts.
 const FIELDS = { saveScene:{name:{}}, resolveShareLink:{token:{}}, addReview:{author:{},text:{}}, addUser:{name:{},email:{},password:{}}, verifyUserPassword:{email:{},password:{}}, addCatalogItem:{name:{},widthFt:{},depthFt:{}}, authLogin:{email:{},password:{}}, authRegister:{name:{},email:{},password:{}} } as any;
 const SafeAreaTopScrim = (_: { backgroundColor?: string }) => null;
+import { ph_about_set, ph_backdrop_acoustic, ph_backdrop_curtain, ph_backdrop_green, ph_backdrop_neonsign, ph_backdrop_seamless, ph_cast_actor, ph_cast_crowd, ph_cast_dog, ph_cast_model, ph_env_beach, ph_env_cafe, ph_env_desert, ph_env_forest, ph_env_neon, ph_env_rain, ph_env_rooftop, ph_env_room, ph_env_street, ph_env_studio, ph_gear_bounce, ph_gear_cinema, ph_gear_crane, ph_gear_cstand, ph_gear_dolly, ph_gear_drone, ph_gear_fresnel, ph_gear_gimbal, ph_gear_handheld, ph_gear_headphones, ph_gear_led, ph_gear_lens_prime, ph_gear_lens_tele, ph_gear_mirrorless, ph_gear_podcastmic, ph_gear_practical, ph_gear_recorder, ph_gear_ringlight, ph_gear_shotgun, ph_gear_slider, ph_gear_softbox, ph_gear_tripod, ph_gear_tubelight, ph_gear_wireless, ph_hero_filmset, ph_look_doc, ph_look_golden, ph_look_horror, ph_look_moon, ph_look_neon, ph_look_noir, ph_look_romantic, ph_look_tealorange, ph_look_vintage, ph_look_window, ph_prop_book, ph_prop_laptop, ph_prop_mug, ph_prop_phone, ph_set_bedroom, ph_set_bookshelf, ph_set_car, ph_set_kitchen, ph_set_plant, ph_set_sofa, ph_set_tree, ph_signin_neon, ph_tpl_fashion, ph_tpl_podcast, ph_tpl_portrait, ph_tpl_product, ph_tpl_stage } from "./assets/photos";
 
 /* ---- Real photography (downloaded, owned bytes) ----
    Every photo below was downloaded from Pexels (free to use under the
@@ -217,7 +214,9 @@ function gearPhotoKey(label: string, kind = ""): string {
   if (has("c-stand", "flag", "apple box", "stand", "grip")) return "gear-cstand";
   if (has("tripod")) return "gear-tripod";
   if (has("dog")) return "cast-dog";
-  if (has("crowd", "extra", "audience")) return "cast-crowd";
+  if (has("crowd", "extra", "audience", "group", "couple")) return "cast-crowd";
+  if (has("woman", "girl")) return "cast-model";
+  if (has("man", "boy")) return "cast-actor";
   if (has("model", "fashion")) return "cast-model";
   if (has("actor", "host", "guest", "presenter", "stand-in", "cast")) return "cast-actor";
   if (has("green screen")) return "backdrop-green";
@@ -446,6 +445,7 @@ const POSES = [
   ["dancing", "Dancing", "Dynamic dance pose, one arm raised"],
   ["walking", "Walking", "Mid-stride walk cycle"],
   ["pair", "Pair / couple", "Arm reached toward a partner for two-shots"],
+  ["talking", "Talking", "Dialogue gesture — hands and head in conversation"],
 ] as const;
 const poseLabel = (pose?: string) => POSES.find(([v]) => v === pose)?.[1] ?? "Auto";
 interface PersonLook { skin: string; hairStyle: string; hair: string; outfit: string; outfitStyle: string; expression: string; beard: boolean }
@@ -463,6 +463,8 @@ const LOOK_PRESETS: PersonLook[] = [
 ];
 function defaultLook(label: string): PersonLook {
   const L = label.toLowerCase();
+  if (L === "woman" || L.includes("girl")) return LOOK_PRESETS[1]!;
+  if (L === "man" || L === "couple" || L.includes("group")) return LOOK_PRESETS[0]!;
   if (L.includes("model")) return { skin: "#bd7f57", hairStyle: "long", hair: "#241612", outfit: "#8e3040", outfitStyle: "dress", expression: "smile", beard: false };
   if (L.includes("host") || L.includes("presenter")) return { skin: "#a96b43", hairStyle: "short", hair: "#171310", outfit: "#26303e", outfitStyle: "blazer", expression: "smile", beard: true };
   if (L.includes("guest")) return { skin: "#7d4f30", hairStyle: "curly", hair: "#171310", outfit: "#c9a24b", outfitStyle: "sweater", expression: "smile", beard: false };
@@ -762,6 +764,10 @@ function HeroScene() {
 interface LibEntry { label: string; kind: Kind; w: number; h: number; glyph: string; bodyId?: string; gearId?: string; modifier?: string }
 const LIBRARY: { cat: string; entries: LibEntry[] }[] = [
   { cat: "CAST", entries: [
+    { label: "Man", kind: "cast", w: 1.6, h: 1.6, glyph: "●" },
+    { label: "Woman", kind: "cast", w: 1.6, h: 1.6, glyph: "●" },
+    { label: "Couple", kind: "cast", w: 3.4, h: 1.8, glyph: "●●" },
+    { label: "Group (×4)", kind: "cast", w: 6.6, h: 2.6, glyph: "●●●" },
     { label: "Lead Actor", kind: "cast", w: 1.6, h: 1.6, glyph: "●" },
     { label: "Supporting Actor", kind: "cast", w: 1.6, h: 1.6, glyph: "●" },
     { label: "Child Actor", kind: "cast", w: 1.2, h: 1.2, glyph: "●" },
@@ -1228,6 +1234,7 @@ const ADD_LIGHTS: { label: string; lib: string; modifier: string; gel?: string; 
     figure poses the Frame / plan / 3D renderers already draw. */
 const BLOCKING_ACTIONS: { label: string; pose: string; hint: string }[] = [
   { label: "Dialogue two-shot", pose: "pair", hint: "Turned to partner, arm in play" },
+  { label: "Talking / dialogue", pose: "talking", hint: "Hands and head gesturing mid-line" },
   { label: "Over-shoulder", pose: "standing", hint: "Foreground shoulder for OTS" },
   { label: "Entrance / walk-in", pose: "walking", hint: "Mid-stride entrance mark" },
   { label: "Seated interview", pose: "seated", hint: "Chair / sofa dialogue" },
@@ -3183,7 +3190,7 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
        chair or table — never a seated slide across the floor.
        Pose library: an explicit pose wins over furniture; "auto" keeps
        the original seated-at-furniture behaviour. */
-    const pose = it.pose ?? "auto";
+    const pose = it.pose === "talking" ? "pair" : (it.pose ?? "auto");
     const walking = (movingIds?.has(it.id) ?? false) || pose === "walking";
     const seat0 = walking || pose === "standing" || pose === "dancing"
       || pose === "reclining" || pose === "pair" ? null : seatContext(it, items);
@@ -4457,12 +4464,24 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
 
     if (it.kind === "cast") {
       if (L === "Dog") return renderDog(it);
-      if (L.includes("Crowd")) {
-        const offs: [number, number, number][] = [[-2, 0.4, 0.97], [-1, -0.5, 1], [0, 0.3, 0.94],
-          [1, -0.5, 1.02], [2, 0.4, 0.96]];
+      if (L.includes("Crowd") || L.includes("Group") || L.includes("Couple")) {
+        const offs: [number, number, number][] = L.includes("Couple")
+          ? [[-1.05, 0.1, 1], [1.05, -0.15, 0.96]]
+          : L.includes("Group")
+            ? [[-2.5, 0.4, 1], [-0.85, -0.4, 0.96], [0.85, 0.35, 1.02], [2.5, -0.3, 0.94]]
+            : [[-2, 0.4, 0.97], [-1, -0.5, 1], [0, 0.3, 0.94],
+               [1, -0.5, 1.02], [2, 0.4, 0.96]];
+        const names = L.includes("Couple") ? ["Actor A", "Actor B"]
+          : ["Actor A", "Actor B", "Guest", "Model", "Extra 5"];
         return <g>{offs.map(([ox, oy, s], i) => {
           const [wx, wy] = local(it, ox, oy);
-          return <g key={i}>{renderPerson({ ...it, id: `${it.id}c${i}`, label: `Extra ${i + 1}`, x: wx, y: wy }, 0, 0, s)}</g>;
+          return <g key={i}>{renderPerson({ ...it, id: `${it.id}c${i}`,
+            label: names[i] ?? `Extra ${i + 1}`, x: wx, y: wy,
+            skinTone: i === 0 ? it.skinTone : undefined,
+            hairStyle: i === 0 ? it.hairStyle : undefined,
+            hairColor: i === 0 ? it.hairColor : undefined,
+            outfitColor: i === 0 ? it.outfitColor : undefined,
+            outfitStyle: i === 0 ? it.outfitStyle : undefined }, 0, 0, s)}</g>;
         })}</g>;
       }
       return renderPerson(it);
@@ -5943,7 +5962,7 @@ function ItemShape({ it, selected, showCones, dimmed = false, fogPct = 0 }:
               <circle cx={it.w / 2 + 1.05} cy="-1.05" r="0.2" fill={skin} />
               <circle cx={-it.w / 2 - 0.95} cy="0.85" r="0.2" fill={skin} />
             </>)}
-            {it.pose === "pair" && (<>
+            {(it.pose === "pair" || it.pose === "talking") && (<>
               <line x1={it.w / 2.4} y1="0.15" x2={it.w / 2 + 1.15} y2="0.35" stroke={outfit} strokeWidth="0.34" strokeLinecap="round" />
               <circle cx={it.w / 2 + 1.28} cy="0.38" r="0.21" fill={skin} />
             </>)}
@@ -6465,7 +6484,7 @@ function Orbit3D({ items, scene, autoSpin = false, tall = false, movingIds,
     }
     if (it.kind === "cast" && it.label !== "Dog" && !it.label.includes("Crowd")) {
       const look = personLook(it);
-      const pose = it.pose ?? "auto";
+      const pose = it.pose === "talking" ? "pair" : (it.pose ?? "auto");
       const walking = (anyWalking && (movingIds?.has(it.id) ?? false)) || pose === "walking";
       const seat0 = walking || pose === "standing" || pose === "dancing"
         || pose === "reclining" || pose === "pair" ? null : seatContext(it, items);
@@ -8375,6 +8394,7 @@ export function App() {
       focal: it.focal, modifier: it.modifier, gearId: it.gearId,
       skinTone: it.skinTone, hairColor: it.hairColor,
       outfitColor: it.outfitColor, pose: it.pose,
+      hairStyle: it.hairStyle, outfitStyle: it.outfitStyle,
     }));
     const lightFx: Record<string, LightFx3D> = {};
     for (const l of renderedItems.filter((i) => i.kind === "light")) {
@@ -9639,14 +9659,20 @@ export function App() {
         </ul>
       </details>
       <p className="mt-8 border-t border-white/15 pt-5 text-[12px] leading-relaxed text-[#cbbd9d]">
-        3D film and studio gear models by{" "}
+        3D film and studio gear models and rigged people (man, woman, couple,
+        group) by{" "}
         <a href="https://vinish.dev/free-3d-models/" target="_blank" rel="noreferrer"
           className="font-semibold text-[#e9dfc6] underline decoration-white/35 underline-offset-4 hover:text-[#ffd98a]">
           vinish.dev</a>{" "}
-        (CC BY 4.0) — softbox, Fresnel spotlight, LED panel, ring light, reflector,
-        C-stand with flag, boom microphone, camera dolly, jib crane, gimbal,
-        teleprompter and clapperboard, recoloured and rescaled at runtime so their
-        glow follows StudioSim's light physics.
+        (CC BY 4.0) — recoloured and rescaled at runtime so gear glow follows
+        StudioSim's light physics and people wear the editor's skin, hair and
+        outfit colours. Environment HDRIs and floor/wall/fabric textures by{" "}
+        <a href="https://polyhaven.com/" target="_blank" rel="noreferrer"
+          className="font-semibold text-[#e9dfc6] underline decoration-white/35 underline-offset-4 hover:text-[#ffd98a]">
+          Poly Haven</a>{" "}
+        (CC0, downscaled for the web). 3D engine: Three.js + React Three
+        Fiber 9 + GSAP + @react-three/postprocessing (bloom, vignette,
+        depth of field).
       </p>
       <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-white/15 pt-5 text-[12px] text-[#cbbd9d]">
         <p>© {new Date().getFullYear()} StudioSim · Dhyey V. Seta</p>
@@ -12135,6 +12161,8 @@ export function App() {
               }>
               <Studio3D items={studio3d.items3d} scene={studio3d.scene3d}
                 lightFx={studio3d.lightFx} movingIds={movingIds}
+                aperture={vfCam?.aperture ?? 2.8}
+                focusTarget={subject ? [subject.x, effHeight(subject) * 0.72, subject.y] : null}
                 selectedId={selectedId}
                 onSelect={(id) => {
                   setSelectedId(id);
@@ -14662,7 +14690,7 @@ export function App() {
                     <li><strong className="text-[var(--text)]">Exposure:</strong> EV = log₂(lux ÷ 2.5) at ISO 100. Continuous exposure moves with shutter; flash (1/1–1/256, each step −1 stop) does not, below 1/200 sync — flash is set by aperture, ISO, power and distance. Key:fill is the face split in ratio and stops.</li>
                     <li><strong className="text-[var(--text)]">Shadows:</strong> each strong light casts its own — direction and length from light height/position, softness from source size, darkness from its lux share over the ambient floor.</li>
                     <li><strong className="text-[var(--text)]">Limits:</strong> fixture lux@1m is published data; modifier losses, gel transmission, albedo, sun share through shade/windows and atmosphere density are labelled estimates. This is a gaffer's estimate for planning, not a spectral renderer — always meter on set.</li>
-                    <li><strong className="text-[var(--text)]">3D set:</strong> the 3D viewport is a real-time WebGL scene (Three.js via React Three Fiber 9) — every fixture is a real spotlight with decay = 2, beam angle, modifier penumbra and Kelvin/gel colour from this same engine, plus sun, contact shadows and fog. The fixtures themselves are real GLB studio-gear models (softbox, Fresnel with barn doors that open with the beam, LED panel, ring light, reflector, C-stand with flag, boom mic, dolly, jib, gimbal, teleprompter, clapperboard) by vinish.dev under CC BY 4.0, bundled with StudioSim and recoloured/rescaled so diffuser glow, head tilt and stand height follow the editor and the physics; umbrella, snoot, tube and diffusion keep detailed procedural models, which also act as fallback if a model file fails to load. The studio stage adds a seamless cyclorama, paper roll, apple boxes, negative-fill flags, diffusion frame and overhead rail. Camera moves (dolly, pan, orbit, tracking, crane, handheld) play as GSAP timelines easing the shared clock, so Plan, Frame and 3D stay in sync; scrub or pause them in the 3D transport bar. Honest library note: Three.js, React Three Fiber 9, GSAP and @gsap/react are integrated; @react-three/drei could not be installed on this platform (its dependency tree conflicts with the pinned three/@types/three versions), so orbit/transform controls and contact shadows use Three.js first-party addons instead — same behaviour, not Drei.</li>
+                    <li><strong className="text-[var(--text)]">3D set:</strong> the 3D viewport is a real-time WebGL scene (Three.js via React Three Fiber 9) — every fixture is a real spotlight with decay = 2, beam angle, modifier penumbra and Kelvin/gel colour from this same engine, plus sun, contact shadows and fog. The fixtures themselves are real GLB studio-gear models (softbox, Fresnel with barn doors that open with the beam, LED panel, ring light, reflector, C-stand with flag, boom mic, dolly, jib, gimbal, teleprompter, clapperboard) by vinish.dev under CC BY 4.0, bundled with StudioSim and recoloured/rescaled so diffuser glow, head tilt and stand height follow the editor and the physics; umbrella, snoot, tube and diffusion keep detailed procedural models, which also act as fallback if a model file fails to load. The studio stage adds a seamless cyclorama, paper roll, apple boxes, negative-fill flags, diffusion frame and overhead rail. Camera moves (dolly, pan, orbit, tracking, crane, handheld) play as GSAP timelines easing the shared clock, so Plan, Frame and 3D stay in sync; scrub or pause them in the 3D transport bar. Cast are rigged people by vinish.dev (CC BY 4.0) — Man, Woman, Couple and Group (×4) in the Library, with Idle breathing, Walk and Run clips; seated and talking/pair poses are procedural bone moves (the pack has no sit/talk clip), and skin, hair and outfit colours tint the models. Reflections come from Poly Haven CC0 HDRIs (studio indoors, sunset outdoors, intensity follows time of day) and floors, walls and sofa fabric use Poly Haven CC0 PBR textures (wood, concrete, plaster, cotton). @react-three/postprocessing adds bloom on glowing diffusers/LEDs/neon and a vignette (Balanced/High) plus depth of field on High, focused on the actor with range from the preview camera's aperture; Fast quality turns all post passes off. Soft contact shadows are gradient blobs under actors and gear. Honest library note: Three.js, React Three Fiber 9, GSAP, @gsap/react and @react-three/postprocessing are integrated; @react-three/drei could not be installed on this platform (its dependency tree conflicts with the pinned three/@types/three versions), so orbit/transform controls use Three.js first-party addons and contact shadows are blob catchers instead — same behaviour, not Drei. Future sources (Sketchfab, CGTrader, TurboSquid, Renderpeople, ActorCore, Mixamo, Ready Player Me) need a per-asset licence check before anything from them is bundled — nothing from those sites is in StudioSim today.</li>
                     <li><strong className="text-[var(--text)]">About @parity/light.js:</strong> that GitHub library is an Ethereum <em>light-client</em> library ("light" = lightweight blockchain client), not optics, so it is not used here — the physics above is implemented directly in StudioSim.</li>
                   </ul>
                 </div>

@@ -13,12 +13,22 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RGBELoader } from "three/addons/loaders/RGBELoader.js";
+import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import type { Item3D, LightFx3D, Scene3D } from "./Studio3D";
-import { clapperboardUrl, boomMicUrl, softboxUrl, fresnelUrl, cStandFlagUrl, dollyUrl, jibUrl, gimbalUrl, ledPanelUrl, teleprompterUrl, reflectorUrl, ringLightUrl } from "./assets/models";
 /* Real film/studio gear GLB models by vinish.dev, CC BY 4.0 — credit in
    the site footer + Help. Bundled locally (lazy-loaded per model on
    first use); emissive materials are recoloured/rescaled at runtime to
    follow StudioSim's light physics (a modification, noted in credits). */
+import { clapperboardUrl, boomMicUrl, softboxUrl, fresnelUrl, cStandFlagUrl, dollyUrl, jibUrl, gimbalUrl, ledPanelUrl, teleprompterUrl, reflectorUrl, ringLightUrl } from "./assets/models";
+import { peopleManHoodieUrl, peopleWomanDenimUrl, peopleManFlannelUrl, peopleWomanSweaterUrl } from "./assets/people";
+import { woodDiffUrl, woodNorUrl, woodRoughUrl, concreteDiffUrl, concreteNorUrl, plasterDiffUrl, fabricDiffUrl, studioHdriUrl, outdoorHdriUrl } from "./assets/textures";
+/* Rigged casual people by vinish.dev, CC BY 4.0 (credit in footer + Help):
+   man/woman variants with Idle/Walk/Run clips, ~14-16k triangles each,
+   real heights in metres. Skin/outfit/hair materials are tinted at
+   runtime from the editor's model-look colours (a modification). */
+/* Poly Haven CC0 PBR textures (512px downscales of the 1k maps) and
+   CC0 HDRIs (512x256 downscales of the 1k .hdr) — credit in Help. */
 
 export type DetailTier = "high" | "balanced" | "fast";
 type Vec3 = [number, number, number];
@@ -236,24 +246,89 @@ function BuiltMeshes({ parts, glowMaterials }: {
   );
 }
 
-/* RoomEnvironment reflections: metals, silver linings and the studio
-   floor pick up believable highlights without an HDR download. */
+
+/* ---------------- Poly Haven CC0 PBR textures ----------------
+   Wood floor / worn concrete / painted plaster / cotton fabric,
+   tiled at set scale. Textures load once (module singleton) and fill
+   in asynchronously; repeat is fixed per surface type. */
+export interface PbrSet {
+  wood: { map: THREE.Texture; normalMap: THREE.Texture; roughnessMap: THREE.Texture };
+  concrete: { map: THREE.Texture; normalMap: THREE.Texture };
+  plaster: { map: THREE.Texture };
+  fabric: { map: THREE.Texture };
+}
+let pbrCache: PbrSet | null = null;
+export function pbrTextures(): PbrSet {
+  if (pbrCache) return pbrCache;
+  const loader = new THREE.TextureLoader();
+  const load = (url: string, srgb: boolean, rx: number, ry: number) => {
+    const t = loader.load(url);
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(rx, ry);
+    t.anisotropy = 4;
+    return t;
+  };
+  pbrCache = {
+    wood: {
+      map: load(woodDiffUrl, true, 4, 4),
+      normalMap: load(woodNorUrl, false, 4, 4),
+      roughnessMap: load(woodRoughUrl, false, 4, 4),
+    },
+    concrete: {
+      map: load(concreteDiffUrl, true, 5, 5),
+      normalMap: load(concreteNorUrl, false, 5, 5),
+    },
+    plaster: { map: load(plasterDiffUrl, true, 3, 1.6) },
+    fabric: { map: load(fabricDiffUrl, true, 3, 3) },
+  };
+  return pbrCache;
+}
+
+/* Environment reflections from a real CC0 HDRI (Poly Haven
+   studio_small_09 indoors, venice_sunset outdoors; 512px downscales),
+   PMREM-filtered. Intensity follows the quality tier and, outdoors,
+   the sun elevation (time of day). RoomEnvironment is the fallback
+   if the HDRI fails to load. */
+const hdriCache = new Map<string, Promise<THREE.Texture | null>>();
+function loadHdri(url: string): Promise<THREE.Texture | null> {
+  let pending = hdriCache.get(url);
+  if (!pending) {
+    pending = new RGBELoader().loadAsync(url)
+      .then((t) => { t.mapping = THREE.EquirectangularReflectionMapping; return t; })
+      .catch(() => null);
+    hdriCache.set(url, pending);
+  }
+  return pending;
+}
 export const RoomEnvironmentLighting = memo(function RoomEnvironmentLighting(
-  { detail }: { detail: DetailTier }) {
+  { detail, exterior = false, sunElevationDeg = 35 }: {
+    detail: DetailTier; exterior?: boolean; sunElevationDeg?: number;
+  }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   useEffect(() => {
+    let live = true;
+    let pmremTex: THREE.Texture | null = null;
     const pmrem = new THREE.PMREMGenerator(gl);
-    const env = new RoomEnvironment();
-    const tex = pmrem.fromScene(env, 0.04).texture;
-    scene.environment = tex;
-    scene.environmentIntensity = detail === "fast" ? 0.22 : 0.38;
+    const dayMix = exterior
+      ? Math.min(1, Math.max(0.12, (sunElevationDeg + 6) / 42)) : 1;
+    const base = detail === "fast" ? 0.2 : detail === "balanced" ? 0.34 : 0.46;
+    scene.environmentIntensity = base * (exterior ? 0.35 + 0.85 * dayMix : 1);
+    loadHdri(exterior ? outdoorHdriUrl : studioHdriUrl).then((hdr) => {
+      if (!live) return;
+      pmremTex = hdr
+        ? pmrem.fromEquirectangular(hdr).texture
+        : pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environment = pmremTex;
+    });
     return () => {
-      if (scene.environment === tex) scene.environment = null;
-      tex.dispose();
+      live = false;
+      if (pmremTex && scene.environment === pmremTex) scene.environment = null;
+      pmremTex?.dispose();
       pmrem.dispose();
     };
-  }, [gl, scene, detail]);
+  }, [gl, scene, detail, exterior, sunElevationDeg]);
   return null;
 });
 
@@ -1434,6 +1509,169 @@ export const StudioDressing = memo(function StudioDressing({ scene, detail }: {
         rotation={[-0.12, 0.55, 0]}
         nodeMotion={{ node: "Clapper_Stick", rotZ: -0.1 }}
         fallback={null} />
+    </group>
+  );
+});
+
+/* ---------------- rigged people (vinish.dev, CC BY 4.0) ----------------
+   Man / woman variants with Idle (breathing), Walk and Run clips on a
+   17-bone rig. Standing/walking/dancing use the clips; seated and
+   talking/pair are procedural bone overrides applied after the mixer
+   (the pack has no sit/talk clip — stated in Help). Skin, hair and the
+   main garment are tinted from the editor's model-look colours. */
+export type PersonVariant = "man" | "woman" | "man2" | "woman2";
+const PEOPLE: Record<PersonVariant, { url: string; heightM: number }> = {
+  man: { url: peopleManHoodieUrl, heightM: 1.8 },
+  woman: { url: peopleWomanDenimUrl, heightM: 1.69 },
+  man2: { url: peopleManFlannelUrl, heightM: 1.83 },
+  woman2: { url: peopleWomanSweaterUrl, heightM: 1.67 },
+};
+interface PersonSource { scene: THREE.Group; animations: THREE.AnimationClip[] }
+const personCache = new Map<string, Promise<PersonSource | null>>();
+function loadPerson(url: string): Promise<PersonSource | null> {
+  let pending = personCache.get(url);
+  if (!pending) {
+    pending = new GLTFLoader().loadAsync(url)
+      .then((g) => ({ scene: g.scene as THREE.Group, animations: g.animations }))
+      .catch(() => null);
+    personCache.set(url, pending);
+  }
+  return pending;
+}
+/** Colour as a texture tint: hue kept, brightest channel normalised so
+    the baked cloth/face texture is recoloured, not just darkened. */
+function tintOf(hex: string, lift = 0.18): THREE.Color {
+  const c = new THREE.Color(hex);
+  const m = Math.max(c.r, c.g, c.b, 0.001);
+  c.multiplyScalar(1 / m).lerp(new THREE.Color("#ffffff"), lift);
+  return c;
+}
+const GARMENT_RE = /^(Hoodie|Jacket|Flannel|Sweater)_/;
+export const StudioPersonModel = memo(function StudioPersonModel(props: {
+  variant: PersonVariant; heightFt: number; pose?: string; walking: boolean;
+  skinTone?: string; hairColor?: string; outfitColor?: string;
+  phaseOffset?: number; fallback?: ReactNode;
+}) {
+  const { variant, heightFt, pose, walking, skinTone, hairColor,
+    outfitColor, phaseOffset = 0, fallback } = props;
+  const spec = PEOPLE[variant];
+  const [source, setSource] = useState<PersonSource | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    loadPerson(spec.url).then((g) => {
+      if (!live) return;
+      if (g) setSource(g); else setFailed(true);
+    });
+    return () => { live = false; };
+  }, [spec.url]);
+  const rig = useMemo(() => {
+    if (!source) return null;
+    const root = cloneSkinned(source.scene) as THREE.Group;
+    const bones = new Map<string, THREE.Object3D>();
+    const baseQuat = new Map<string, THREE.Quaternion>();
+    const basePos = new Map<string, THREE.Vector3>();
+    root.traverse((o) => {
+      if (o.name) {
+        bones.set(o.name, o);
+        baseQuat.set(o.name, o.quaternion.clone());
+        basePos.set(o.name, o.position.clone());
+      }
+      if (o instanceof THREE.Mesh) {
+        o.castShadow = true; o.receiveShadow = true;
+        o.frustumCulled = false; /* skinned bounds move with the pose */
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        const cloned = mats.map((m) => {
+          const c = m.clone() as THREE.MeshStandardMaterial;
+          if (c.name.startsWith("Skin_") && skinTone) c.color.set(skinTone);
+          else if (c.name.startsWith("Face_") && skinTone) c.color.copy(tintOf(skinTone, 0.3));
+          else if (c.name.startsWith("Hair_") && hairColor) c.color.copy(tintOf(hairColor, 0.05));
+          else if (GARMENT_RE.test(c.name) && outfitColor) c.color.copy(tintOf(outfitColor, 0.12));
+          return c;
+        });
+        o.material = Array.isArray(o.material) ? cloned : cloned[0]!;
+      }
+    });
+    const mixer = new THREE.AnimationMixer(root);
+    const actions = new Map<string, THREE.AnimationAction>();
+    for (const clip of source.animations) {
+      const a = mixer.clipAction(clip);
+      a.enabled = true;
+      actions.set(clip.name, a);
+    }
+    return { root, bones, baseQuat, basePos, mixer, actions };
+    // Tint colours are part of the clone; a colour change re-clones.
+  }, [source, skinTone, hairColor, outfitColor]);
+  useEffect(() => () => {
+    if (!rig) return;
+    rig.mixer.stopAllAction();
+    rig.root.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        mats.forEach((m) => m.dispose());
+      }
+    });
+  }, [rig]);
+  const clipName = walking || pose === "walking" ? "Walk"
+    : pose === "dancing" ? "Run" : "Idle";
+  const currentClip = useRef<string | null>(null);
+  useEffect(() => {
+    if (!rig) return;
+    const next = rig.actions.get(clipName) ?? rig.actions.get("Idle");
+    if (!next) return;
+    const prev = currentClip.current ? rig.actions.get(currentClip.current) : null;
+    next.reset();
+    next.time = phaseOffset * (next.getClip().duration || 1);
+    next.timeScale = pose === "dancing" ? 0.85 : 1;
+    next.play();
+    if (prev && prev !== next) prev.crossFadeTo(next, 0.35, false);
+    currentClip.current = clipName;
+  }, [rig, clipName, pose, phaseOffset]);
+  const reduced = useMemo(() =>
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches, []);
+  useFrame((state, dt) => {
+    if (!rig) return;
+    rig.mixer.update(reduced ? 0 : Math.min(dt, 0.05));
+    const t = state.clock.elapsedTime + phaseOffset * 7;
+    const setBone = (name: string, ex: number, ey = 0, ez = 0) => {
+      const bone = rig.bones.get(name);
+      const base = rig.baseQuat.get(name);
+      if (!bone || !base) return;
+      bone.quaternion.copy(base)
+        .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(ex, ey, ez)));
+    };
+    const seated = pose === "seated";
+    if (clipName === "Idle") {
+      /* Legs are not keyed by Idle, so seat/reset them procedurally. */
+      setBone("UpperLeg_L", seated ? -1.38 : 0);
+      setBone("UpperLeg_R", seated ? -1.38 : 0);
+      setBone("LowerLeg_L", seated ? 1.32 : 0);
+      setBone("LowerLeg_R", seated ? 1.32 : 0);
+      setBone("Foot_L", seated ? 0.06 : 0);
+      setBone("Foot_R", seated ? 0.06 : 0);
+      const hips = rig.bones.get("Hips");
+      const hipsBase = rig.basePos.get("Hips");
+      if (hips && hipsBase)
+        hips.position.y = hipsBase.y - (seated ? 0.44 : 0);
+    }
+    if ((pose === "talking" || pose === "pair") && clipName === "Idle") {
+      /* Dialogue gesture: forearm talks, head nods toward the partner. */
+      setBone("UpperArm_R", -0.5 + Math.sin(t * 2.1) * 0.16, 0, -0.3);
+      setBone("LowerArm_R", -0.75 + Math.sin(t * 3.3) * 0.3, 0, 0);
+      setBone("Head", Math.sin(t * 1.8) * 0.07, Math.sin(t * 0.9) * 0.14, 0);
+    }
+  });
+  if (!rig) return <>{fallback ?? null}</>;
+  void failed;
+  const scale = Math.max(0.6, heightFt) / spec.heightM;
+  const reclining = pose === "reclining";
+  return (
+    <group
+      position={reclining ? [0, heightFt * 0.09, heightFt * 0.42] : [0, 0, 0]}
+      rotation={reclining ? [-Math.PI / 2 + 0.22, 0, 0] : [0, 0, 0]}
+      scale={scale}>
+      <primitive object={rig.root} />
     </group>
   );
 });

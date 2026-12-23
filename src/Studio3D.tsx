@@ -16,7 +16,12 @@
    so Plan, Frame and this viewport stay in sync.
    Fixtures are real GLB studio-gear models (vinish.dev, CC BY 4.0,
    bundled + lazy-loaded, emissive synced to the physics) with detailed
-   procedural Three.js fixtures as fallback — see Studio3DModels.tsx. */
+   procedural Three.js fixtures as fallback — see Studio3DModels.tsx.
+   Cast are rigged vinish.dev people (CC BY 4.0, Idle/Walk/Run clips);
+   environment reflections use Poly Haven CC0 HDRIs, floors/walls use
+   Poly Haven CC0 PBR textures, contact shadows are gradient blobs
+   (Drei unavailable), and @react-three/postprocessing adds bloom,
+   vignette and aperture-driven depth of field, quality-gated. */
 import {
   Component, memo, useEffect, useMemo, useRef, useState,
   type ReactNode,
@@ -31,8 +36,12 @@ import { atmosphereSigma, volumetricBeam01 } from "./lightPhysics";
 import {
   RoomEnvironmentLighting, StudioBackdropModel, StudioCameraModel,
   StudioDressing, StudioGripModel, StudioLightModel, StudioMicModel,
-  StudioPropModel, type DetailTier,
+  StudioPersonModel, StudioPropModel, pbrTextures,
+  type DetailTier, type PersonVariant,
 } from "./Studio3DModels";
+import {
+  Bloom, DepthOfField, EffectComposer, Vignette,
+} from "@react-three/postprocessing";
 
 gsap.registerPlugin(useGSAP);
 
@@ -67,7 +76,7 @@ export interface Item3D {
   x: number; y: number; rot: number; w: number; h: number;
   color: string; heightFt: number; focal: number;
   modifier?: string; gearId?: string; skinTone?: string; hairColor?: string;
-  outfitColor?: string; pose?: string;
+  outfitColor?: string; pose?: string; hairStyle?: string; outfitStyle?: string;
 }
 export interface LightFx3D {
   color: string; beamDeg: number; lux1mEff: number;
@@ -96,6 +105,8 @@ export interface Studio3DProps {
   movingIds?: ReadonlySet<string>;
   playing: boolean; time: number; length: number; loop: boolean;
   moveKind: MoveKind | null; moveLabel: string; moveNonce: number;
+  /** Preview camera aperture (f-number) + focus point for depth of field. */
+  aperture?: number; focusTarget?: [number, number, number] | null;
   onTogglePlay: () => void; onScrub: (t: number) => void; onEnded: () => void;
 }
 
@@ -351,6 +362,19 @@ function Building({ pos, w, h, tone, neon }: {
    so playback/slider re-renders never reconcile ~100 dressing meshes. */
 const EnvironmentSet = memo(function EnvironmentSet({ scene, detail }: { scene: Scene3D; detail: DetailTier }) {
   const { roomL: L, roomW: W, roomH: H, environment: env } = scene;
+  const pbr = pbrTextures();
+  /* Poly Haven CC0 surfaces: wood floor indoors, worn concrete in the
+     studio / street / rooftop, painted plaster on interior walls
+     (tinted by the scene wall colour). Natural exteriors keep their
+     graded ground colour — no fake sand/grass texture. */
+  const floorTex: { map: THREE.Texture; normalMap: THREE.Texture;
+    roughnessMap?: THREE.Texture } | null =
+    env === "room" || env === "cafe" ? pbr.wood
+    : env === "studio" || env === "street" || env === "neon" ||
+      env === "rain" || env === "rooftop" ? pbr.concrete : null;
+  const wallTint = useMemo(() =>
+    `#${new THREE.Color(scene.wallColor).lerp(new THREE.Color("#ffffff"), 0.45).getHexString()}`,
+    [scene.wallColor]);
   const ring = (n: number, r: number, a0: number, a1: number) =>
     Array.from({ length: n }, (_, i) => {
       const a = a0 + (a1 - a0) * (n === 1 ? 0 : i / (n - 1));
@@ -361,10 +385,15 @@ const EnvironmentSet = memo(function EnvironmentSet({ scene, detail }: { scene: 
       {/* floor + shadow catcher (contact shadows) */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow>
         <planeGeometry args={[scene.exterior ? L * 4.2 : L, scene.exterior ? W * 4.2 : W]} />
-        <meshStandardMaterial color={env === "studio" ? "#232529" : scene.ground}
-          roughness={env === "rain" ? 0.18 : env === "studio" ? 0.34 : 0.92}
+        <meshStandardMaterial
+          color={env === "studio" ? "#4a4d52" : floorTex ? "#b9b4aa" : scene.ground}
+          map={floorTex?.map}
+          normalMap={floorTex?.normalMap}
+          normalScale={new THREE.Vector2(0.55, 0.55)}
+          roughnessMap={floorTex?.roughnessMap}
+          roughness={env === "rain" ? 0.18 : env === "studio" ? 0.42 : 0.92}
           metalness={env === "rain" ? 0.25 : env === "studio" ? 0.08 : 0}
-          envMapIntensity={env === "studio" ? 0.85 : 0.35} />
+          envMapIntensity={env === "studio" ? 0.9 : 0.4} />
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]} receiveShadow>
         <planeGeometry args={[L * 1.6, W * 1.6]} />
@@ -382,11 +411,13 @@ const EnvironmentSet = memo(function EnvironmentSet({ scene, detail }: { scene: 
         <group>
           <mesh position={[0, H / 2, -W / 2]} receiveShadow>
             <boxGeometry args={[L, H, 0.35]} />
-            <meshStandardMaterial color={env === "studio" ? "#17181c" : scene.wallColor} roughness={0.95} />
+            <meshStandardMaterial color={env === "studio" ? "#17181c" : wallTint}
+              map={env === "studio" ? undefined : pbr.plaster.map} roughness={0.95} />
           </mesh>
           <mesh position={[-L / 2, H / 2, 0]} receiveShadow>
             <boxGeometry args={[0.35, H, W]} />
-            <meshStandardMaterial color={env === "studio" ? "#17181c" : scene.wallColor} roughness={0.95} />
+            <meshStandardMaterial color={env === "studio" ? "#17181c" : wallTint}
+              map={env === "studio" ? undefined : pbr.plaster.map} roughness={0.95} />
           </mesh>
           {(env === "room" || env === "cafe") && (
             <group position={[L * 0.22, H * 0.58, -W / 2 + 0.22]}>
@@ -477,7 +508,7 @@ const EnvironmentSet = memo(function EnvironmentSet({ scene, detail }: { scene: 
 });
 
 /* ---------------- item meshes ---------------- */
-function Person({ it, walking }: { it: Item3D; walking: boolean }) {
+function ProceduralPerson({ it, walking }: { it: Item3D; walking: boolean }) {
   const H = Math.max(1.6, it.heightFt);
   const skin = it.skinTone ?? "#c68863";
   const outfit = it.outfitColor ?? "#3f6b8a";
@@ -590,6 +621,80 @@ function Person({ it, walking }: { it: Item3D; walking: boolean }) {
   );
 }
 
+/* Cast: real rigged people (vinish.dev CC BY 4.0 — man/woman variants,
+   Idle/Walk/Run clips, tinted skin/hair/outfit). Couple = man + woman,
+   Group/Crowd = four variants. The procedural figure is the loading /
+   load-failure fallback and still draws the Dog. */
+const GROUP_LOOKS: { variant: PersonVariant; skin: string; hair: string; outfit: string }[] = [
+  { variant: "man", skin: "#c68863", hair: "#171310", outfit: "#3f6b8a" },
+  { variant: "woman", skin: "#eec39b", hair: "#4a2f1a", outfit: "#7a2e35" },
+  { variant: "man2", skin: "#7d4f30", hair: "#171310", outfit: "#c9a24b" },
+  { variant: "woman2", skin: "#dfa878", hair: "#2b1d13", outfit: "#5d7d4f" },
+];
+function personVariant(it: Item3D): PersonVariant {
+  const L = it.label.toLowerCase();
+  if (L.includes("woman") || L.includes("model") || L.includes("girl")) return "woman";
+  if (it.outfitStyle === "dress" || it.hairStyle === "long" || it.hairStyle === "bun")
+    return "woman";
+  return "man";
+}
+function Person({ it, walking }: { it: Item3D; walking: boolean }) {
+  if (it.label === "Dog") return <ProceduralPerson it={it} walking={walking} />;
+  const L = it.label.toLowerCase();
+  const H = Math.max(1.6, it.heightFt);
+  const one = (variant: PersonVariant, key: number,
+    pos: [number, number, number], rotY: number, hScale: number,
+    look: { skin?: string; hair?: string; outfit?: string }) => (
+    <group key={key} position={pos} rotation={[0, rotY, 0]}>
+      <StudioPersonModel variant={variant} heightFt={H * hScale}
+        pose={it.pose} walking={walking}
+        skinTone={look.skin} hairColor={look.hair} outfitColor={look.outfit}
+        phaseOffset={(key * 0.37) % 1}
+        fallback={<ProceduralPerson
+          it={{ ...it, label: "Actor", heightFt: H * hScale,
+            skinTone: look.skin, hairColor: look.hair, outfitColor: look.outfit }}
+          walking={walking} />} />
+    </group>
+  );
+  if (L.includes("couple") || L.includes("pair")) {
+    return (
+      <group>
+        {one("man", 0, [-1.05, 0, 0], 0.32, 1,
+          { skin: it.skinTone, hair: it.hairColor, outfit: it.outfitColor })}
+        {one("woman", 1, [1.05, 0, 0.25], -0.32, 0.96,
+          { skin: "#eec39b", hair: "#4a2f1a", outfit: "#7a2e35" })}
+      </group>
+    );
+  }
+  if (L.includes("group") || L.includes("crowd")) {
+    const spots: [number, number, number][] = [
+      [-2.5, 0, 0.5], [-0.85, 0, -0.35], [0.85, 0, 0.45], [2.5, 0, -0.3],
+    ];
+    return (
+      <group>
+        {spots.map(([x, y, z], i) => {
+          const g = GROUP_LOOKS[i]!;
+          return one(g.variant, i, [x, y, z], (i % 2 ? -1 : 1) * 0.14,
+            [1, 0.96, 1.02, 0.94][i]!,
+            i === 0
+              ? { skin: it.skinTone ?? g.skin, hair: it.hairColor ?? g.hair,
+                  outfit: it.outfitColor ?? g.outfit }
+              : g);
+        })}
+        {L.includes("crowd") &&
+          one("man2", 4, [0, 0, 1.5], 0.05, 0.98,
+            { skin: "#5d3a24", hair: "#171310", outfit: "#26303e" })}
+      </group>
+    );
+  }
+  return (
+    <group>
+      {one(personVariant(it), 0, [0, 0, 0], 0, 1,
+        { skin: it.skinTone, hair: it.hairColor, outfit: it.outfitColor })}
+    </group>
+  );
+}
+
 /* Light fixture: real GLB gear model (or detailed procedural fallback)
    driven by the physics spotlight — candela intensity, beam angle,
    penumbra and Kelvin/gel colour all come from LightFx3D. */
@@ -676,6 +781,11 @@ function SetPiece({ it, detail, phase }: { it: Item3D; detail: DetailTier; phase
   const mat = (color: string, rough = 0.9) => (
     <meshStandardMaterial color={color} roughness={rough} />
   );
+  /* Poly Haven cotton fabric (CC0), tinted by the set colour. */
+  const fabricMat = (color: string) => (
+    <meshStandardMaterial color={color} map={pbrTextures().fabric.map}
+      roughness={0.96} />
+  );
   if (L === "Tree") return <Tree pos={[0, 0, 0]} s={Math.max(0.7, H / 13)} />;
   if (L === "Plant") {
     return (
@@ -715,14 +825,14 @@ function SetPiece({ it, detail, phase }: { it: Item3D; detail: DetailTier; phase
     return (
       <group>
         <mesh position={[0, 1.05, 0]}>
-          <boxGeometry args={[it.w, 1.5, it.h]} />{mat(it.color, 0.96)}
+          <boxGeometry args={[it.w, 1.5, it.h]} />{fabricMat(it.color)}
         </mesh>
         <mesh position={[0, 2.05, -it.h / 2 + 0.42]}>
-          <boxGeometry args={[it.w, 2.1, 0.85]} />{mat(it.color, 0.96)}
+          <boxGeometry args={[it.w, 2.1, 0.85]} />{fabricMat(it.color)}
         </mesh>
         {[-1, 1].map((s) => (
           <mesh key={s} position={[s * (it.w / 2 - 0.4), 1.65, 0]}>
-            <boxGeometry args={[0.8, 1.7, it.h]} />{mat(it.color, 0.96)}
+            <boxGeometry args={[0.8, 1.7, it.h]} />{fabricMat(it.color)}
           </mesh>
         ))}
       </group>
@@ -785,6 +895,44 @@ interface ItemNodeProps {
 /* Playback rebuilds the items array every frame; this comparator keeps
    unchanged objects out of React reconciliation entirely — only the
    object that actually moved re-renders. */
+/* Soft contact shadow: radial-gradient blob under actors and gear
+   (Drei ContactShadows is unavailable on this platform, so this is the
+   equivalent baked-style catcher). Quality-gated: off on Fast. */
+let blobTexture: THREE.CanvasTexture | null = null;
+function contactBlobTexture(): THREE.CanvasTexture {
+  if (blobTexture) return blobTexture;
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  if (g) {
+    const grad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+    grad.addColorStop(0, "rgba(0,0,0,0.85)");
+    grad.addColorStop(0.55, "rgba(0,0,0,0.42)");
+    grad.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 128, 128);
+  }
+  blobTexture = new THREE.CanvasTexture(c);
+  return blobTexture;
+}
+function ContactShadow({ it, detail }: { it: Item3D; detail: DetailTier }) {
+  if (detail === "fast" || it.kind === "road" || it.kind === "wall" ||
+      it.kind === "backdrop") return null;
+  const wide = it.label.includes("Couple") || it.label.includes("Group") ||
+    it.label.includes("Crowd");
+  const rx = wide ? Math.max(it.w, 6.4) * 0.62
+    : Math.max(1.15, it.w * 0.78);
+  const rz = wide ? 1.7 : Math.max(0.95, it.h * 0.72);
+  return (
+    <mesh position={[0, 0.045, 0]} rotation={[-Math.PI / 2, 0, 0]}
+      scale={[rx * 2, rz * 2, 1]} name="no-shadow" renderOrder={2}>
+      <planeGeometry args={[1, 1]} />
+      <meshBasicMaterial map={contactBlobTexture()} transparent
+        opacity={detail === "high" ? 0.5 : 0.36} depthWrite={false} />
+    </mesh>
+  );
+}
+
 const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castShadow, shadowSize, allowBeam, detail, phase, onSelect, registerRef }: ItemNodeProps) {
   const groupRef = useRef<THREE.Group>(null);
   useEffect(() => {
@@ -806,6 +954,7 @@ const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castSh
       onClick={(e: ThreeEvent<MouseEvent>) => {
         if (onSelect && it.kind !== "road") { e.stopPropagation(); onSelect(it.id); }
       }}>
+      <ContactShadow it={it} detail={detail} />
       {it.kind === "cast" && <Person it={it} walking={walking} />}
       {it.kind === "light" && <LightFixture it={it} fx={fx} fog={fog} detail={detail}
         castShadow={castShadow} shadowSize={shadowSize} allowBeam={allowBeam} />}
@@ -835,7 +984,8 @@ const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castSh
       x.color !== y.color || x.heightFt !== y.heightFt || x.focal !== y.focal ||
       x.modifier !== y.modifier || x.gearId !== y.gearId || x.skinTone !== y.skinTone ||
       x.hairColor !== y.hairColor || x.outfitColor !== y.outfitColor ||
-      x.pose !== y.pose) return false;
+      x.pose !== y.pose || x.hairStyle !== y.hairStyle ||
+      x.outfitStyle !== y.outfitStyle) return false;
   const f = a.fx, g = b.fx;
   if (!f || !g) return f === g;
   return f.color === g.color && f.beamDeg === g.beamDeg &&
@@ -962,7 +1112,8 @@ function SceneRoot(props: Studio3DProps & { autoRotate: boolean; tier: Tier; onF
           shadow-camera-top={sunHalf} shadow-camera-bottom={-sunHalf}
           shadow-camera-near={5} shadow-camera-far={140} />
       )}
-      <RoomEnvironmentLighting detail={tier} />
+      <RoomEnvironmentLighting detail={tier} exterior={scene.exterior}
+        sunElevationDeg={scene.sunElevationDeg} />
       <EnvironmentSet scene={scene} detail={tier} />
       {items.map((it) => (
         <ItemNode key={it.id} it={it} fx={lightFx[it.id]} fog={scene.fog}
@@ -1188,6 +1339,27 @@ function Studio3DInner(props: Studio3DProps) {
           <color attach="background" args={[skyFor(scene)]} />
           <SceneRoot {...props} autoRotate={autoRotate && !reduced}
             tier={tier} onFps={onFps} />
+          {/* Post: bloom on emissive diffusers/LEDs/neon + vignette on
+              Balanced/High; depth of field (High only) focused on the
+              actor, range/bokeh from the preview camera aperture.
+              Fast tier renders with no post passes at all. */}
+          {tier !== "fast" && (
+            <EffectComposer multisampling={tier === "high" ? 4 : 0}>
+              <>
+                {tier === "high" && props.focusTarget ? (
+                  <DepthOfField
+                    target={new THREE.Vector3(...props.focusTarget)}
+                    focusRange={Math.min(42, 4 + (props.aperture ?? 2.8) * 2.4)}
+                    bokehScale={Math.min(1.5, Math.max(0.3, 3.4 / (props.aperture ?? 2.8)))}
+                  />
+                ) : <></>}
+                <Bloom intensity={tier === "high" ? 0.85 : 0.6}
+                  luminanceThreshold={0.52} luminanceSmoothing={0.28}
+                  mipmapBlur radius={0.72} />
+                <Vignette offset={0.24} darkness={0.52} />
+              </>
+            </EffectComposer>
+          )}
         </Canvas>
       </WebGLBoundary>
       <div className="absolute left-3 top-3 flex items-center gap-2 rounded-[3px] bg-black/50 py-1.5 pl-3 pr-3.5 text-[11.5px] font-bold text-[#eec27a] ring-1 ring-[#453a26]">
