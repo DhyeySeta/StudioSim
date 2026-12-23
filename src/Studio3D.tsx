@@ -13,7 +13,10 @@
    @types/three versions — tried drei 10.0–10.7.9), so the equivalent
    first-party controls are wrapped here instead. Camera moves are GSAP
    timelines (@gsap/react lifecycle) easing the shared playback clock,
-   so Plan, Frame and this viewport stay in sync. */
+   so Plan, Frame and this viewport stay in sync.
+   Fixtures are real GLB studio-gear models (vinish.dev, CC BY 4.0,
+   bundled + lazy-loaded, emissive synced to the physics) with detailed
+   procedural Three.js fixtures as fallback — see Studio3DModels.tsx. */
 import {
   Component, memo, useEffect, useMemo, useRef, useState,
   type ReactNode,
@@ -25,6 +28,11 @@ import { TransformControls as TransformControlsImpl } from "three/addons/control
 import gsap from "gsap";
 import { useGSAP } from "@gsap/react";
 import { atmosphereSigma, volumetricBeam01 } from "./lightPhysics";
+import {
+  RoomEnvironmentLighting, StudioBackdropModel, StudioCameraModel,
+  StudioDressing, StudioGripModel, StudioLightModel, StudioMicModel,
+  StudioPropModel, type DetailTier,
+} from "./Studio3DModels";
 
 gsap.registerPlugin(useGSAP);
 
@@ -58,13 +66,15 @@ export interface Item3D {
   id: string; kind: string; label: string;
   x: number; y: number; rot: number; w: number; h: number;
   color: string; heightFt: number; focal: number;
-  modifier?: string; skinTone?: string; hairColor?: string;
+  modifier?: string; gearId?: string; skinTone?: string; hairColor?: string;
   outfitColor?: string; pose?: string;
 }
 export interface LightFx3D {
   color: string; beamDeg: number; lux1mEff: number;
   penumbra: number; negative: boolean; off: boolean;
   luxAtSubject: number; distToSubjectM: number;
+  /** Emitted fraction of full output (dimmer/flash × gel, solo/mute applied). */
+  power01?: number; flash?: boolean;
 }
 export interface Scene3D {
   roomL: number; roomW: number; roomH: number;
@@ -339,7 +349,7 @@ function Building({ pos, w, h, tone, neon }: {
 
 /* Static dressing is memoized on the scene fields it actually reads,
    so playback/slider re-renders never reconcile ~100 dressing meshes. */
-const EnvironmentSet = memo(function EnvironmentSet({ scene }: { scene: Scene3D }) {
+const EnvironmentSet = memo(function EnvironmentSet({ scene, detail }: { scene: Scene3D; detail: DetailTier }) {
   const { roomL: L, roomW: W, roomH: H, environment: env } = scene;
   const ring = (n: number, r: number, a0: number, a1: number) =>
     Array.from({ length: n }, (_, i) => {
@@ -351,9 +361,10 @@ const EnvironmentSet = memo(function EnvironmentSet({ scene }: { scene: Scene3D 
       {/* floor + shadow catcher (contact shadows) */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow>
         <planeGeometry args={[scene.exterior ? L * 4.2 : L, scene.exterior ? W * 4.2 : W]} />
-        <meshStandardMaterial color={scene.ground}
-          roughness={env === "rain" ? 0.18 : 0.92}
-          metalness={env === "rain" ? 0.25 : 0} />
+        <meshStandardMaterial color={env === "studio" ? "#232529" : scene.ground}
+          roughness={env === "rain" ? 0.18 : env === "studio" ? 0.34 : 0.92}
+          metalness={env === "rain" ? 0.25 : env === "studio" ? 0.08 : 0}
+          envMapIntensity={env === "studio" ? 0.85 : 0.35} />
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]} receiveShadow>
         <planeGeometry args={[L * 1.6, W * 1.6]} />
@@ -364,18 +375,18 @@ const EnvironmentSet = memo(function EnvironmentSet({ scene }: { scene: Scene3D 
         ref={(g: THREE.GridHelper | null) => {
           if (g) {
             const m = g.material as THREE.Material;
-            m.transparent = true; m.opacity = 0.28; m.depthWrite = false;
+            m.transparent = true; m.opacity = env === "studio" ? 0.14 : 0.28; m.depthWrite = false;
           }
         }} />
       {!scene.exterior && (
         <group>
           <mesh position={[0, H / 2, -W / 2]} receiveShadow>
             <boxGeometry args={[L, H, 0.35]} />
-            <meshStandardMaterial color={scene.wallColor} roughness={0.95} />
+            <meshStandardMaterial color={env === "studio" ? "#17181c" : scene.wallColor} roughness={0.95} />
           </mesh>
           <mesh position={[-L / 2, H / 2, 0]} receiveShadow>
             <boxGeometry args={[0.35, H, W]} />
-            <meshStandardMaterial color={scene.wallColor} roughness={0.95} />
+            <meshStandardMaterial color={env === "studio" ? "#17181c" : scene.wallColor} roughness={0.95} />
           </mesh>
           {(env === "room" || env === "cafe") && (
             <group position={[L * 0.22, H * 0.58, -W / 2 + 0.22]}>
@@ -390,12 +401,7 @@ const EnvironmentSet = memo(function EnvironmentSet({ scene }: { scene: Scene3D 
                 <meshStandardMaterial color="#4a3a28" roughness={0.8} /></mesh>
             </group>
           )}
-          {env === "studio" && (
-            <mesh position={[0, 4.6, -W / 2 + 1.4]} rotation={[-0.22, 0, 0]} receiveShadow>
-              <planeGeometry args={[L * 0.82, 9.2]} />
-              <meshStandardMaterial color="#e8e2d4" roughness={0.9} side={THREE.DoubleSide} />
-            </mesh>
-          )}
+          {env === "studio" && <StudioDressing scene={scene} detail={detail} />}
           {env === "cafe" && [-0.28, 0, 0.28].map((f) => (
             <group key={f} position={[L * f, 0, -W * 0.18]}>
               <mesh position={[0, H - 1.1, 0]}>
@@ -462,6 +468,7 @@ const EnvironmentSet = memo(function EnvironmentSet({ scene }: { scene: Scene3D 
     </group>
   );
 }, (a, b) => {
+  if (a.detail !== b.detail) return false;
   const x = a.scene, y = b.scene;
   return x.roomL === y.roomL && x.roomW === y.roomW && x.roomH === y.roomH &&
     x.environment === y.environment && x.exterior === y.exterior &&
@@ -521,13 +528,25 @@ function Person({ it, walking }: { it: Item3D; walking: boolean }) {
               <capsuleGeometry args={[0.21, H * 0.34, 5, 9]} />
               <meshStandardMaterial color="#2e3440" roughness={0.9} />
             </mesh>
+            <mesh position={[0, -H * 0.485, 0.16]}>
+              <boxGeometry args={[0.3, 0.14, 0.72]} />
+              <meshStandardMaterial color="#1c1a18" roughness={0.75} />
+            </mesh>
           </group>
           <group ref={pi === 0 ? legR : undefined} position={[0.34, H * 0.5, 0]}>
             <mesh position={[0, -H * 0.25, 0]}>
               <capsuleGeometry args={[0.21, H * 0.34, 5, 9]} />
               <meshStandardMaterial color="#2e3440" roughness={0.9} />
             </mesh>
+            <mesh position={[0, -H * 0.485, 0.16]}>
+              <boxGeometry args={[0.3, 0.14, 0.72]} />
+              <meshStandardMaterial color="#1c1a18" roughness={0.75} />
+            </mesh>
           </group>
+          <mesh position={[0, H * 0.515, 0]}>
+            <cylinderGeometry args={[0.47, 0.5, H * 0.045, 14]} />
+            <meshStandardMaterial color="#241d16" roughness={0.7} />
+          </mesh>
           <mesh position={[0, H * 0.68, 0]}>
             <capsuleGeometry args={[0.52, H * 0.3, 6, 12]} />
             <meshStandardMaterial color={pi ? ["#7a2e35", "#5d7d4f", "#c9a24b", "#7a4a6b"][pi % 4] : outfit}
@@ -538,13 +557,25 @@ function Person({ it, walking }: { it: Item3D; walking: boolean }) {
               <capsuleGeometry args={[0.16, H * 0.26, 5, 9]} />
               <meshStandardMaterial color={outfit} roughness={0.85} />
             </mesh>
+            <mesh position={[-0.06, -H * 0.36, 0]}>
+              <sphereGeometry args={[0.15, 10, 8]} />
+              <meshStandardMaterial color={skin} roughness={0.62} />
+            </mesh>
           </group>
           <group ref={pi === 0 ? armR : undefined} position={[0.66, H * 0.82, 0]}>
             <mesh position={[0, -H * 0.17, 0]} rotation={[0, 0, -0.12]}>
               <capsuleGeometry args={[0.16, H * 0.26, 5, 9]} />
               <meshStandardMaterial color={outfit} roughness={0.85} />
             </mesh>
+            <mesh position={[0.06, -H * 0.36, 0]}>
+              <sphereGeometry args={[0.15, 10, 8]} />
+              <meshStandardMaterial color={skin} roughness={0.62} />
+            </mesh>
           </group>
+          <mesh position={[0, H * 0.875, 0]}>
+            <cylinderGeometry args={[H * 0.032, H * 0.038, H * 0.07, 10]} />
+            <meshStandardMaterial color={skin} roughness={0.62} />
+          </mesh>
           <mesh position={[0, H * 0.94, 0]}>
             <sphereGeometry args={[H * 0.082, 16, 13]} />
             <meshStandardMaterial color={skin} roughness={0.62} />
@@ -559,30 +590,14 @@ function Person({ it, walking }: { it: Item3D; walking: boolean }) {
   );
 }
 
-function Stand({ height, tone = "#26221c" }: { height: number; tone?: string }) {
-  return (
-    <group>
-      <mesh position={[0, height / 2, 0]}>
-        <cylinderGeometry args={[0.07, 0.07, height, 8]} />
-        <meshStandardMaterial color={tone} roughness={0.45} metalness={0.7} />
-      </mesh>
-      {[0, 2.09, 4.19].map((a) => (
-        <mesh key={a} position={[Math.sin(a) * 0.55, 0.42, Math.cos(a) * 0.55]}
-          rotation={[Math.cos(a) * 0.62, 0, -Math.sin(a) * 0.62]}>
-          <cylinderGeometry args={[0.045, 0.045, 1.5, 6]} />
-          <meshStandardMaterial color={tone} roughness={0.45} metalness={0.7} />
-        </mesh>
-      ))}
-    </group>
-  );
-}
-
-function LightFixture({ it, fx, fog, castShadow, shadowSize, allowBeam }: {
-  it: Item3D; fx?: LightFx3D; fog: number;
+/* Light fixture: real GLB gear model (or detailed procedural fallback)
+   driven by the physics spotlight — candela intensity, beam angle,
+   penumbra and Kelvin/gel colour all come from LightFx3D. */
+function LightFixture({ it, fx, fog, detail, castShadow, shadowSize, allowBeam }: {
+  it: Item3D; fx?: LightFx3D; fog: number; detail: DetailTier;
   castShadow: boolean; shadowSize: number; allowBeam: boolean;
 }) {
   const H = Math.max(1, it.heightFt || 6.4);
-  const mod = it.modifier ?? "bare";
   const spotRef = useRef<THREE.SpotLight>(null);
   const target = useMemo(() => new THREE.Object3D(), []);
   const f = fwdOf(it.rot);
@@ -590,80 +605,6 @@ function LightFixture({ it, fx, fog, castShadow, shadowSize, allowBeam }: {
     target.position.set(f.x * 12, Math.max(0.4, H - 2.2), f.z * 12);
     if (spotRef.current) spotRef.current.target = target;
   }, [target, f.x, f.z, H]);
-  const emissive = fx && !fx.off && !fx.negative ? fx.color : "#3a342c";
-  const head = (() => {
-    if (mod === "negative" || mod === "bounce" || mod === "flag") {
-      return (
-        <mesh position={[0, H, 0.25]}>
-          <boxGeometry args={[3.4, 4.4, 0.12]} />
-          <meshStandardMaterial
-            color={mod === "negative" ? "#0d0d0f" : mod === "bounce" ? "#f2ead8" : "#17171a"}
-            roughness={0.95} side={THREE.DoubleSide} />
-        </mesh>
-      );
-    }
-    if (mod === "softbox" || mod === "stripbox" || mod === "diffusion") {
-      return (
-        <group position={[0, H, 0]}>
-          <mesh rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[mod === "stripbox" ? 0.75 : 1.35, 0.55, 1.5, 4]} />
-            <meshStandardMaterial color="#1c1a18" roughness={0.85} flatShading />
-          </mesh>
-          <mesh position={[0, 0, 0.78]}>
-            <planeGeometry args={[mod === "stripbox" ? 1.1 : 2.3, mod === "stripbox" ? 2.6 : 2.3]} />
-            <meshStandardMaterial color="#fff4e0" emissive={emissive}
-              emissiveIntensity={fx?.off ? 0 : 2.2} side={THREE.DoubleSide} />
-          </mesh>
-        </group>
-      );
-    }
-    if (mod === "octabox" || mod === "umbrella" || mod === "beauty") {
-      return (
-        <group position={[0, H, 0]}>
-          <mesh rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[1.55, 0.5, 1.1, 8]} />
-            <meshStandardMaterial color="#1c1a18" roughness={0.85} flatShading />
-          </mesh>
-          <mesh position={[0, 0, 0.58]}>
-            <circleGeometry args={[1.5, 8]} />
-            <meshStandardMaterial color="#fff4e0" emissive={emissive}
-              emissiveIntensity={fx?.off ? 0 : 2.2} side={THREE.DoubleSide} />
-          </mesh>
-        </group>
-      );
-    }
-    if (it.label.includes("Tube")) {
-      return (
-        <mesh position={[0, H, 0]} rotation={[0, 0, Math.PI / 2]}>
-          <capsuleGeometry args={[0.17, 3.4, 6, 10]} />
-          <meshStandardMaterial color="#fff4e0" emissive={emissive}
-            emissiveIntensity={fx?.off ? 0 : 2.6} />
-        </mesh>
-      );
-    }
-    if (it.label.includes("Ring")) {
-      return (
-        <mesh position={[0, H, 0]}>
-          <torusGeometry args={[1.05, 0.13, 10, 28]} />
-          <meshStandardMaterial color="#fff4e0" emissive={emissive}
-            emissiveIntensity={fx?.off ? 0 : 2.4} />
-        </mesh>
-      );
-    }
-    return (
-      <group position={[0, H, 0]}>
-        <mesh rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[mod === "snoot" ? 0.3 : 0.62, 0.48, mod === "snoot" ? 1.5 : 1.05, 14]} />
-          <meshStandardMaterial color="#23201c" roughness={0.5} metalness={0.55} />
-        </mesh>
-        <mesh position={[0, 0, mod === "snoot" ? 0.77 : 0.55]}>
-          <circleGeometry args={[mod === "snoot" ? 0.28 : 0.56, 16]} />
-          <meshStandardMaterial color="#fff4e0" emissive={emissive}
-            emissiveIntensity={fx?.off ? 0 : 3} side={THREE.DoubleSide} />
-        </mesh>
-      </group>
-    );
-  })();
   const beamLen = 15;
   const beamR = Math.tan(Math.min(80, (fx?.beamDeg ?? 55) / 2) * D2R) * beamLen;
   const vol = allowBeam && fx && !fx.off && !fx.negative
@@ -675,8 +616,9 @@ function LightFixture({ it, fx, fog, castShadow, shadowSize, allowBeam }: {
   }, [shadowSize, castShadow]);
   return (
     <group>
-      <Stand height={H} />
-      <group rotation={[0, rotYOf(it.rot), 0]}>{head}</group>
+      <group rotation={[0, rotYOf(it.rot), 0]}>
+        <StudioLightModel it={it} fx={fx} detail={detail} height={H} />
+      </group>
       <primitive object={target} />
       {fx && !fx.negative && (
         <spotLight ref={spotRef}
@@ -707,45 +649,28 @@ function LightFixture({ it, fx, fog, castShadow, shadowSize, allowBeam }: {
   );
 }
 
-function CameraRig({ it, selected }: { it: Item3D; selected: boolean }) {
+function CameraRig({ it, selected, detail }: {
+  it: Item3D; selected: boolean; detail: DetailTier;
+}) {
   const H = Math.max(0.8, it.heightFt || 5.2);
   const fov = 2 * Math.atan(18 / Math.max(8, it.focal || 50));
   const len = Math.min(26, Math.max(9, 620 / Math.max(8, it.focal || 50)));
   const r = Math.tan(fov / 2) * len;
   return (
     <group>
-      <Stand height={H} tone="#1d2733" />
-      <group position={[0, H + 0.35, 0]}>
-        <mesh>
-          <boxGeometry args={[1.15, 0.85, 1.7]} />
-          <meshStandardMaterial color={selected ? "#2e5fe8" : "#232830"}
-            roughness={0.42} metalness={0.45} />
-        </mesh>
-        <mesh position={[0, 0.05, 1.15]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[0.34, 0.38, 0.85, 16]} />
-          <meshStandardMaterial color="#14181e" roughness={0.35} metalness={0.6} />
-        </mesh>
-        <mesh position={[0, 0.05, 1.62]}>
-          <circleGeometry args={[0.3, 16]} />
-          <meshStandardMaterial color="#7ec3e8" emissive="#2e5fe8" emissiveIntensity={0.7} />
-        </mesh>
-        <mesh position={[0, 0.72, -0.2]}>
-          <boxGeometry args={[0.7, 0.42, 0.14]} />
-          <meshStandardMaterial color="#101318" emissive="#3f6b8a" emissiveIntensity={0.55} />
-        </mesh>
-        {/* FOV cone — real focal-length field of view */}
-        <mesh position={[0, -len * 0.03, len / 2 + 1.4]} rotation={[Math.PI / 2, 0, 0]}
-          name="no-shadow">
-          <coneGeometry args={[r, len, 4, 1, true]} />
-          <meshBasicMaterial color="#5ea8e8" transparent opacity={selected ? 0.13 : 0.06}
-            blending={THREE.AdditiveBlending} depthWrite={false} side={THREE.DoubleSide} />
-        </mesh>
-      </group>
+      <StudioCameraModel it={it} detail={detail} selected={selected} height={H} />
+      {/* FOV cone — real focal-length field of view */}
+      <mesh position={[0, H + 0.35 - len * 0.03, len / 2 + 1.4]}
+        rotation={[Math.PI / 2, 0, 0]} name="no-shadow">
+        <coneGeometry args={[r, len, 4, 1, true]} />
+        <meshBasicMaterial color="#5ea8e8" transparent opacity={selected ? 0.13 : 0.06}
+          blending={THREE.AdditiveBlending} depthWrite={false} side={THREE.DoubleSide} />
+      </mesh>
     </group>
   );
 }
 
-function SetPiece({ it }: { it: Item3D }) {
+function SetPiece({ it, detail, phase }: { it: Item3D; detail: DetailTier; phase: number }) {
   const L = it.label;
   const H = Math.max(0.06, it.heightFt);
   const mat = (color: string, rough = 0.9) => (
@@ -835,43 +760,11 @@ function SetPiece({ it }: { it: Item3D }) {
       </group>
     );
   }
-  if (it.kind === "backdrop") {
-    return (
-      <group>
-        <mesh position={[0, H / 2, 0]}>
-          <boxGeometry args={[it.w, H, 0.22]} />
-          <meshStandardMaterial color={it.color} roughness={0.94} side={THREE.DoubleSide} />
-        </mesh>
-        <mesh position={[0, H + 0.18, 0]} rotation={[0, 0, Math.PI / 2]}>
-          <cylinderGeometry args={[0.2, 0.2, it.w, 10]} />{mat("#3a342c", 0.7)}
-        </mesh>
-      </group>
-    );
-  }
-  if (it.kind === "mic") {
-    return (
-      <group>
-        <mesh position={[0, 3.4, 1.1]} rotation={[0.9, 0, 0]}>
-          <cylinderGeometry args={[0.05, 0.05, 7.5, 7]} />{mat("#26221c", 0.5)}
-        </mesh>
-        <mesh position={[0, 5.6, 3.6]} rotation={[0.5, 0, 0]}>
-          <capsuleGeometry args={[0.2, 0.9, 5, 9]} />{mat("#3a3f47", 0.85)}
-        </mesh>
-        <Stand height={2.2} />
-      </group>
-    );
-  }
-  if (it.kind === "grip") {
-    return (
-      <group>
-        <Stand height={Math.max(2.4, H)} />
-        <mesh position={[0, Math.max(2.4, H) + 0.3, 0]}>
-          <boxGeometry args={[Math.max(1, it.w * 0.6), 0.5, Math.max(0.8, it.h * 0.6)]} />
-          {mat(it.color, 0.6)}
-        </mesh>
-      </group>
-    );
-  }
+  if (it.kind === "backdrop") return <StudioBackdropModel it={it} detail={detail} />;
+  if (it.kind === "mic" || L.includes("Boom")) return <StudioMicModel it={it} detail={detail} />;
+  if (it.kind === "grip") return <StudioGripModel it={it} detail={detail} phase={phase} />;
+  if (L.includes("Teleprompter") || L.includes("Clapperboard"))
+    return <StudioPropModel it={it} detail={detail} />;
   /* generic set / prop / wall / road: footprint × real height */
   return (
     <mesh position={[0, H / 2, 0]}>
@@ -885,23 +778,26 @@ function SetPiece({ it }: { it: Item3D }) {
 interface ItemNodeProps {
   it: Item3D; fx?: LightFx3D; fog: number; selected: boolean; walking: boolean;
   castShadow: boolean; shadowSize: number; allowBeam: boolean;
+  detail: DetailTier; phase: number;
   onSelect?: (id: string) => void;
   registerRef: (id: string, obj: THREE.Group | null) => void;
 }
 /* Playback rebuilds the items array every frame; this comparator keeps
    unchanged objects out of React reconciliation entirely — only the
    object that actually moved re-renders. */
-const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castShadow, shadowSize, allowBeam, onSelect, registerRef }: ItemNodeProps) {
+const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castShadow, shadowSize, allowBeam, detail, phase, onSelect, registerRef }: ItemNodeProps) {
   const groupRef = useRef<THREE.Group>(null);
   useEffect(() => {
     registerRef(it.id, groupRef.current);
     groupRef.current?.traverse((o) => {
       if (o instanceof THREE.Mesh && o.name !== "no-shadow") {
-        o.castShadow = true; o.receiveShadow = true;
+        const matName = (o.material as THREE.Material)?.name ?? "";
+        const glow = ["Diffuser", "Lens_Warm", "LED_Panel", "LED_Ring"].includes(matName);
+        o.castShadow = !glow; o.receiveShadow = true;
       }
     });
     return () => registerRef(it.id, null);
-  }, [it.id, registerRef, it.kind, it.label]);
+  }, [it.id, registerRef, it.kind, it.label, it.modifier, detail]);
   const labelY = it.kind === "cast" ? it.heightFt + 0.9
     : it.kind === "light" || it.kind === "camera" ? it.heightFt + 1.7 : null;
   return (
@@ -911,10 +807,11 @@ const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castSh
         if (onSelect && it.kind !== "road") { e.stopPropagation(); onSelect(it.id); }
       }}>
       {it.kind === "cast" && <Person it={it} walking={walking} />}
-      {it.kind === "light" && <LightFixture it={it} fx={fx} fog={fog}
+      {it.kind === "light" && <LightFixture it={it} fx={fx} fog={fog} detail={detail}
         castShadow={castShadow} shadowSize={shadowSize} allowBeam={allowBeam} />}
-      {it.kind === "camera" && <CameraRig it={it} selected={selected} />}
-      {it.kind !== "cast" && it.kind !== "light" && it.kind !== "camera" && <SetPiece it={it} />}
+      {it.kind === "camera" && <CameraRig it={it} selected={selected} detail={detail} />}
+      {it.kind !== "cast" && it.kind !== "light" && it.kind !== "camera" &&
+        <SetPiece it={it} detail={detail} phase={phase} />}
       {selected && (
         <mesh position={[0, 0.06, 0]} rotation={[-Math.PI / 2, 0, 0]} name="no-shadow">
           <ringGeometry args={[Math.max(it.w, it.h) * 0.62, Math.max(it.w, it.h) * 0.62 + 0.22, 36]} />
@@ -927,20 +824,24 @@ const ItemNode = memo(function ItemNode({ it, fx, fog, selected, walking, castSh
 }, (a, b) => {
   if (a.selected !== b.selected || a.walking !== b.walking ||
       a.castShadow !== b.castShadow || a.shadowSize !== b.shadowSize ||
-      a.allowBeam !== b.allowBeam || a.fog !== b.fog ||
+      a.allowBeam !== b.allowBeam || a.fog !== b.fog || a.detail !== b.detail ||
       a.onSelect !== b.onSelect || a.registerRef !== b.registerRef) return false;
+  /* Dolly/jib node motion rides the playback phase (quantized). */
+  if (a.it.kind === "grip" &&
+      Math.round(a.phase * 60) !== Math.round(b.phase * 60)) return false;
   const x = a.it, y = b.it;
   if (x.id !== y.id || x.kind !== y.kind || x.label !== y.label ||
       x.x !== y.x || x.y !== y.y || x.rot !== y.rot || x.w !== y.w || x.h !== y.h ||
       x.color !== y.color || x.heightFt !== y.heightFt || x.focal !== y.focal ||
-      x.modifier !== y.modifier || x.skinTone !== y.skinTone ||
+      x.modifier !== y.modifier || x.gearId !== y.gearId || x.skinTone !== y.skinTone ||
       x.hairColor !== y.hairColor || x.outfitColor !== y.outfitColor ||
       x.pose !== y.pose) return false;
   const f = a.fx, g = b.fx;
   if (!f || !g) return f === g;
   return f.color === g.color && f.beamDeg === g.beamDeg &&
     f.lux1mEff === g.lux1mEff && f.penumbra === g.penumbra &&
-    f.negative === g.negative && f.off === g.off &&
+    f.negative === g.negative && f.off === g.off && f.flash === g.flash &&
+    Math.abs((f.power01 ?? 0) - (g.power01 ?? 0)) < 0.004 &&
     Math.round(f.luxAtSubject) === Math.round(g.luxAtSubject) &&
     Math.abs(f.distToSubjectM - g.distToSubjectM) < 0.05;
 });
@@ -966,7 +867,8 @@ function FpsMonitor({ onFps }: { onFps: (fps: number) => void }) {
 
 function SceneRoot(props: Studio3DProps & { autoRotate: boolean; tier: Tier; onFps: (fps: number) => void }) {
   const { items, scene, lightFx, selectedId, onMoveItem, onMoveStart,
-    movingIds, autoRotate, tier, onFps } = props;
+    movingIds, autoRotate, tier, onFps, time, length } = props;
+  const phase = length > 0 ? Math.min(1, Math.max(0, time / length)) : 0;
   const quality = TIERS[tier];
   const gl = useThree((s) => s.gl);
   const threeScene = useThree((s) => s.scene);
@@ -1060,14 +962,15 @@ function SceneRoot(props: Studio3DProps & { autoRotate: boolean; tier: Tier; onF
           shadow-camera-top={sunHalf} shadow-camera-bottom={-sunHalf}
           shadow-camera-near={5} shadow-camera-far={140} />
       )}
-      <EnvironmentSet scene={scene} />
+      <RoomEnvironmentLighting detail={tier} />
+      <EnvironmentSet scene={scene} detail={tier} />
       {items.map((it) => (
         <ItemNode key={it.id} it={it} fx={lightFx[it.id]} fog={scene.fog}
           selected={it.id === selectedId}
           walking={!!movingIds?.has(it.id)}
           castShadow={shadowIds.has(it.id)}
           shadowSize={quality.spotShadow}
-          allowBeam={beamIds.has(it.id)}
+          allowBeam={beamIds.has(it.id)} detail={tier} phase={phase}
           onSelect={stableSelect} registerRef={registerRef} />
       ))}
       <Atmosphere scene={scene} rigLux={rigLux} particleScale={quality.particles} />

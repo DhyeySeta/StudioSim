@@ -865,6 +865,8 @@ const LIBRARY: { cat: string; entries: LibEntry[] }[] = [
     { label: "Bag", kind: "prop", w: 1.4, h: 1, glyph: "▭" },
     { label: "Microphone", kind: "prop", w: 0.8, h: 0.8, glyph: "●" },
     { label: "Boom Mic", kind: "prop", w: 1, h: 8, glyph: "╱" },
+    { label: "Teleprompter", kind: "prop", w: 3.3, h: 3.7, glyph: "▭" },
+    { label: "Clapperboard", kind: "prop", w: 1.4, h: 0.4, glyph: "▤" },
   ]},
   { cat: "AUDIO / MICS", entries: [
     { label: "Podcast Mic (Cardioid)", kind: "mic", w: 1, h: 1.6, glyph: "●", gearId: "shure-sm7b" },
@@ -1635,7 +1637,9 @@ function mkItem(e: LibEntry, x: number, y: number, rot = 0, label?: string): Ite
       : e.label.includes("Table") || e.label.includes("Desk") ? 2.5 : e.label.includes("Counter") ? 3
       : e.label === "Bed" ? 2.1 : e.label.includes("Bookshelf") ? 6 : e.label === "Door" ? 6.8
       : e.label === "Window" ? 5.5 : e.label.includes("TV") ? 4.6 : e.label === "Car" ? 4.8
-      : e.label === "Tree" ? 13 : e.label === "Plant" ? 4.2 : e.kind === "light" ? 6.4
+      : e.label === "Tree" ? 13 : e.label === "Plant" ? 4.2
+      : e.label === "Teleprompter" ? 5.5 : e.label === "Clapperboard" ? 1.3
+      : e.kind === "light" ? 6.4
       : e.kind === "mic" ? 4 : 4,
     power: lightDef ? lightDef.watts : e.kind === "light" ? 200 : 0,
     tempK: lightDef ? Math.min(lightDef.cctMax, Math.max(lightDef.cctMin, 5600)) : 5600,
@@ -8368,7 +8372,7 @@ export function App() {
       rot: it.rot, w: it.w, h: it.h, color: it.color,
       heightFt: it.kind === "light" ? (it.height || 6.4)
         : it.kind === "wall" ? scene.roomH : effHeight(it),
-      focal: it.focal, modifier: it.modifier,
+      focal: it.focal, modifier: it.modifier, gearId: it.gearId,
       skinTone: it.skinTone, hairColor: it.hairColor,
       outfitColor: it.outfitColor, pose: it.pose,
     }));
@@ -8386,6 +8390,8 @@ export function App() {
         off: !activeIds.has(l.id) || !!l.lightOff,
         luxAtSubject: bd?.lux ?? 0,
         distToSubjectM: subj ? ftToM(dist(l, subj)) : 2,
+        power01: activeIds.has(l.id) ? lightPower01(l) : 0,
+        flash: l.lightMode === "flash",
       };
     }
     const sun = sunAtHour(hourForScene(scene));
@@ -9632,6 +9638,16 @@ export function App() {
           ))}
         </ul>
       </details>
+      <p className="mt-8 border-t border-white/15 pt-5 text-[12px] leading-relaxed text-[#cbbd9d]">
+        3D film and studio gear models by{" "}
+        <a href="https://vinish.dev/free-3d-models/" target="_blank" rel="noreferrer"
+          className="font-semibold text-[#e9dfc6] underline decoration-white/35 underline-offset-4 hover:text-[#ffd98a]">
+          vinish.dev</a>{" "}
+        (CC BY 4.0) — softbox, Fresnel spotlight, LED panel, ring light, reflector,
+        C-stand with flag, boom microphone, camera dolly, jib crane, gimbal,
+        teleprompter and clapperboard, recoloured and rescaled at runtime so their
+        glow follows StudioSim's light physics.
+      </p>
       <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-white/15 pt-5 text-[12px] text-[#cbbd9d]">
         <p>© {new Date().getFullYear()} StudioSim · Dhyey V. Seta</p>
         <p>Software Engineering project · Unitedworld Institute of Technology, Karnavati University</p>
@@ -14646,7 +14662,7 @@ export function App() {
                     <li><strong className="text-[var(--text)]">Exposure:</strong> EV = log₂(lux ÷ 2.5) at ISO 100. Continuous exposure moves with shutter; flash (1/1–1/256, each step −1 stop) does not, below 1/200 sync — flash is set by aperture, ISO, power and distance. Key:fill is the face split in ratio and stops.</li>
                     <li><strong className="text-[var(--text)]">Shadows:</strong> each strong light casts its own — direction and length from light height/position, softness from source size, darkness from its lux share over the ambient floor.</li>
                     <li><strong className="text-[var(--text)]">Limits:</strong> fixture lux@1m is published data; modifier losses, gel transmission, albedo, sun share through shade/windows and atmosphere density are labelled estimates. This is a gaffer's estimate for planning, not a spectral renderer — always meter on set.</li>
-                    <li><strong className="text-[var(--text)]">3D set:</strong> the 3D viewport is a real-time WebGL scene (Three.js via React Three Fiber 9) — every fixture is a real spotlight with decay = 2, beam angle, modifier penumbra and Kelvin/gel colour from this same engine, plus sun, contact shadows and fog. Camera moves (dolly, pan, orbit, tracking, crane, handheld) play as GSAP timelines easing the shared clock, so Plan, Frame and 3D stay in sync; scrub or pause them in the 3D transport bar. Honest library note: Three.js, React Three Fiber 9, GSAP and @gsap/react are integrated; @react-three/drei could not be installed on this platform (its dependency tree conflicts with the pinned three/@types/three versions), so orbit/transform controls and contact shadows use Three.js first-party addons instead — same behaviour, not Drei.</li>
+                    <li><strong className="text-[var(--text)]">3D set:</strong> the 3D viewport is a real-time WebGL scene (Three.js via React Three Fiber 9) — every fixture is a real spotlight with decay = 2, beam angle, modifier penumbra and Kelvin/gel colour from this same engine, plus sun, contact shadows and fog. The fixtures themselves are real GLB studio-gear models (softbox, Fresnel with barn doors that open with the beam, LED panel, ring light, reflector, C-stand with flag, boom mic, dolly, jib, gimbal, teleprompter, clapperboard) by vinish.dev under CC BY 4.0, bundled with StudioSim and recoloured/rescaled so diffuser glow, head tilt and stand height follow the editor and the physics; umbrella, snoot, tube and diffusion keep detailed procedural models, which also act as fallback if a model file fails to load. The studio stage adds a seamless cyclorama, paper roll, apple boxes, negative-fill flags, diffusion frame and overhead rail. Camera moves (dolly, pan, orbit, tracking, crane, handheld) play as GSAP timelines easing the shared clock, so Plan, Frame and 3D stay in sync; scrub or pause them in the 3D transport bar. Honest library note: Three.js, React Three Fiber 9, GSAP and @gsap/react are integrated; @react-three/drei could not be installed on this platform (its dependency tree conflicts with the pinned three/@types/three versions), so orbit/transform controls and contact shadows use Three.js first-party addons instead — same behaviour, not Drei.</li>
                     <li><strong className="text-[var(--text)]">About @parity/light.js:</strong> that GitHub library is an Ethereum <em>light-client</em> library ("light" = lightweight blockchain client), not optics, so it is not used here — the physics above is implemented directly in StudioSim.</li>
                   </ul>
                 </div>

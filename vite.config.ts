@@ -11,6 +11,7 @@ export default defineConfig({
     // Vendor chunk stays cached across app updates; smaller first paint.
     rollupOptions: { output: { manualChunks(id) {
         if (id.includes("src/assets/photos")) return "photos";
+        if (id.includes("src/assets/models")) return "models";
         if (id.includes("node_modules/three") || id.includes("node_modules/@react-three")) return "three";
         if (id.includes("node_modules/gsap") || id.includes("node_modules/@gsap")) return "gsap";
         if (id.includes("node_modules/react")) return "react";
