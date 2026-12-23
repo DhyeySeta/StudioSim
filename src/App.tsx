@@ -1,11 +1,277 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPE, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
+import { ph_about_set, ph_backdrop_acoustic, ph_backdrop_curtain, ph_backdrop_green, ph_backdrop_neonsign, ph_backdrop_seamless, ph_cast_actor, ph_cast_crowd, ph_cast_dog, ph_cast_model, ph_env_beach, ph_env_cafe, ph_env_desert, ph_env_forest, ph_env_neon, ph_env_rain, ph_env_rooftop, ph_env_room, ph_env_street, ph_env_studio, ph_gear_bounce, ph_gear_cinema, ph_gear_crane, ph_gear_cstand, ph_gear_dolly, ph_gear_drone, ph_gear_fresnel, ph_gear_gimbal, ph_gear_handheld, ph_gear_headphones, ph_gear_led, ph_gear_lens_prime, ph_gear_lens_tele, ph_gear_mirrorless, ph_gear_podcastmic, ph_gear_practical, ph_gear_recorder, ph_gear_ringlight, ph_gear_shotgun, ph_gear_slider, ph_gear_softbox, ph_gear_tripod, ph_gear_tubelight, ph_gear_wireless, ph_hero_filmset, ph_look_doc, ph_look_golden, ph_look_horror, ph_look_moon, ph_look_neon, ph_look_noir, ph_look_romantic, ph_look_tealorange, ph_look_vintage, ph_look_window, ph_prop_book, ph_prop_laptop, ph_prop_mug, ph_prop_phone, ph_set_bedroom, ph_set_bookshelf, ph_set_car, ph_set_kitchen, ph_set_plant, ph_set_sofa, ph_set_tree, ph_signin_neon, ph_tpl_fashion, ph_tpl_podcast, ph_tpl_portrait, ph_tpl_product, ph_tpl_stage } from "./assets/photos";
 
 // Local/GitHub build: hosted SDK field metadata + safe-area scrim are no-ops;
 // all data (incl. local-prototype auth) is in localStorage — see src/api.ts.
 const FIELDS = { saveScene:{name:{}}, resolveShareLink:{token:{}}, addReview:{author:{},text:{}}, addUser:{name:{},email:{},password:{}}, verifyUserPassword:{email:{},password:{}}, addCatalogItem:{name:{},widthFt:{},depthFt:{}}, authLogin:{email:{},password:{}}, authRegister:{name:{},email:{},password:{}} } as any;
 const SafeAreaTopScrim = (_: { backgroundColor?: string }) => null;
+
+/* ---- Real photography (downloaded, owned bytes) ----
+   Every photo below was downloaded from Pexels (free to use under the
+   Pexels License; attribution appreciated, listed in the footer credits)
+   and is bundled with the app — no hotlinking, no random web images.
+   Gear photos show the gear CATEGORY (cinema camera, mirrorless body,
+   softbox, shotgun mic...), not necessarily the exact named model, and
+   alt text says so honestly. Painted SVG art remains as the fallback. */
+const PHOTOS: Record<string, string> = {
+  "about-set": ph_about_set,
+  "backdrop-acoustic": ph_backdrop_acoustic,
+  "backdrop-curtain": ph_backdrop_curtain,
+  "backdrop-green": ph_backdrop_green,
+  "backdrop-neonsign": ph_backdrop_neonsign,
+  "backdrop-seamless": ph_backdrop_seamless,
+  "cast-actor": ph_cast_actor,
+  "cast-crowd": ph_cast_crowd,
+  "cast-dog": ph_cast_dog,
+  "cast-model": ph_cast_model,
+  "env-beach": ph_env_beach,
+  "env-cafe": ph_env_cafe,
+  "env-desert": ph_env_desert,
+  "env-forest": ph_env_forest,
+  "env-neon": ph_env_neon,
+  "env-rain": ph_env_rain,
+  "env-rooftop": ph_env_rooftop,
+  "env-room": ph_env_room,
+  "env-street": ph_env_street,
+  "env-studio": ph_env_studio,
+  "gear-bounce": ph_gear_bounce,
+  "gear-cinema": ph_gear_cinema,
+  "gear-crane": ph_gear_crane,
+  "gear-cstand": ph_gear_cstand,
+  "gear-dolly": ph_gear_dolly,
+  "gear-drone": ph_gear_drone,
+  "gear-fresnel": ph_gear_fresnel,
+  "gear-gimbal": ph_gear_gimbal,
+  "gear-handheld": ph_gear_handheld,
+  "gear-headphones": ph_gear_headphones,
+  "gear-led": ph_gear_led,
+  "gear-lens-prime": ph_gear_lens_prime,
+  "gear-lens-tele": ph_gear_lens_tele,
+  "gear-mirrorless": ph_gear_mirrorless,
+  "gear-podcastmic": ph_gear_podcastmic,
+  "gear-practical": ph_gear_practical,
+  "gear-recorder": ph_gear_recorder,
+  "gear-ringlight": ph_gear_ringlight,
+  "gear-shotgun": ph_gear_shotgun,
+  "gear-slider": ph_gear_slider,
+  "gear-softbox": ph_gear_softbox,
+  "gear-tripod": ph_gear_tripod,
+  "gear-tubelight": ph_gear_tubelight,
+  "gear-wireless": ph_gear_wireless,
+  "hero-filmset": ph_hero_filmset,
+  "look-doc": ph_look_doc,
+  "look-golden": ph_look_golden,
+  "look-horror": ph_look_horror,
+  "look-moon": ph_look_moon,
+  "look-neon": ph_look_neon,
+  "look-noir": ph_look_noir,
+  "look-romantic": ph_look_romantic,
+  "look-tealorange": ph_look_tealorange,
+  "look-vintage": ph_look_vintage,
+  "look-window": ph_look_window,
+  "prop-book": ph_prop_book,
+  "prop-laptop": ph_prop_laptop,
+  "prop-mug": ph_prop_mug,
+  "prop-phone": ph_prop_phone,
+  "set-bedroom": ph_set_bedroom,
+  "set-bookshelf": ph_set_bookshelf,
+  "set-car": ph_set_car,
+  "set-kitchen": ph_set_kitchen,
+  "set-plant": ph_set_plant,
+  "set-sofa": ph_set_sofa,
+  "set-tree": ph_set_tree,
+  "signin-neon": ph_signin_neon,
+  "tpl-fashion": ph_tpl_fashion,
+  "tpl-podcast": ph_tpl_podcast,
+  "tpl-portrait": ph_tpl_portrait,
+  "tpl-product": ph_tpl_product,
+  "tpl-stage": ph_tpl_stage
+};
+const PHOTO_CREDITS: { key: string; id: string }[] = [
+  { key: "about-set", id: "8088384" },
+  { key: "backdrop-acoustic", id: "14195566" },
+  { key: "backdrop-curtain", id: "16167529" },
+  { key: "backdrop-green", id: "29139236" },
+  { key: "backdrop-neonsign", id: "29373757" },
+  { key: "backdrop-seamless", id: "7752414" },
+  { key: "cast-actor", id: "37105847" },
+  { key: "cast-crowd", id: "36675302" },
+  { key: "cast-dog", id: "3969716" },
+  { key: "cast-model", id: "31323045" },
+  { key: "env-beach", id: "4612300" },
+  { key: "env-cafe", id: "15860802" },
+  { key: "env-desert", id: "1731660" },
+  { key: "env-forest", id: "295022" },
+  { key: "env-neon", id: "2425419" },
+  { key: "env-rain", id: "30160208" },
+  { key: "env-rooftop", id: "11720339" },
+  { key: "env-room", id: "11295494" },
+  { key: "env-street", id: "378570" },
+  { key: "env-studio", id: "25526512" },
+  { key: "gear-bounce", id: "36697540" },
+  { key: "gear-cinema", id: "29043650" },
+  { key: "gear-crane", id: "13220443" },
+  { key: "gear-cstand", id: "25526511" },
+  { key: "gear-dolly", id: "32439173" },
+  { key: "gear-drone", id: "1838248" },
+  { key: "gear-fresnel", id: "5389616" },
+  { key: "gear-gimbal", id: "9687693" },
+  { key: "gear-handheld", id: "3928550" },
+  { key: "gear-headphones", id: "3587496" },
+  { key: "gear-led", id: "14582249" },
+  { key: "gear-lens-prime", id: "3870295" },
+  { key: "gear-lens-tele", id: "10147358" },
+  { key: "gear-mirrorless", id: "11904557" },
+  { key: "gear-podcastmic", id: "38578266" },
+  { key: "gear-practical", id: "17158341" },
+  { key: "gear-recorder", id: "5650548" },
+  { key: "gear-ringlight", id: "4793156" },
+  { key: "gear-shotgun", id: "9808171" },
+  { key: "gear-slider", id: "20246374" },
+  { key: "gear-softbox", id: "35001844" },
+  { key: "gear-tripod", id: "6664788" },
+  { key: "gear-tubelight", id: "7315535" },
+  { key: "gear-wireless", id: "39934696" },
+  { key: "hero-filmset", id: "36287813" },
+  { key: "look-doc", id: "19623302" },
+  { key: "look-golden", id: "7531295" },
+  { key: "look-horror", id: "2733137" },
+  { key: "look-moon", id: "15471927" },
+  { key: "look-neon", id: "9998652" },
+  { key: "look-noir", id: "4957116" },
+  { key: "look-romantic", id: "30553999" },
+  { key: "look-tealorange", id: "9527510" },
+  { key: "look-vintage", id: "9149579" },
+  { key: "look-window", id: "32619707" },
+  { key: "prop-book", id: "6633702" },
+  { key: "prop-laptop", id: "8472375" },
+  { key: "prop-mug", id: "18424133" },
+  { key: "prop-phone", id: "8865050" },
+  { key: "set-bedroom", id: "6588582" },
+  { key: "set-bookshelf", id: "5499564" },
+  { key: "set-car", id: "17377386" },
+  { key: "set-kitchen", id: "6933853" },
+  { key: "set-plant", id: "8581056" },
+  { key: "set-sofa", id: "6580222" },
+  { key: "set-tree", id: "618608" },
+  { key: "signin-neon", id: "28965742" },
+  { key: "tpl-fashion", id: "17945059" },
+  { key: "tpl-podcast", id: "6878717" },
+  { key: "tpl-portrait", id: "35001844" },
+  { key: "tpl-product", id: "7670683" },
+  { key: "tpl-stage", id: "167587" }
+];
+const ENV_PHOTO: Record<string, string> = {
+  studio: "env-studio", forest: "env-forest", street: "env-street", room: "env-room",
+  rooftop: "env-rooftop", beach: "env-beach", desert: "env-desert", neon: "env-neon",
+  rain: "env-rain", cafe: "env-cafe",
+};
+const LOOK_PHOTO: Record<string, string> = {
+  "neo-noir": "look-noir", "golden-hour": "look-golden", "moonlight": "look-moon",
+  "teal-orange": "look-tealorange", "natural-window": "look-window", "neon-night": "look-neon",
+  "vintage-film": "look-vintage", "horror": "look-horror", "romantic": "look-romantic",
+  "documentary": "look-doc",
+};
+/** Real photo for a gear/set/prop label — category-honest, never model-claimed. */
+function gearPhotoKey(label: string, kind = ""): string {
+  const t = ` ${label.toLowerCase()} `;
+  const has = (...ws: string[]) => ws.some((w) => t.includes(w));
+  if (has("drone", "mavic")) return "gear-drone";
+  if (has("gimbal", "ronin")) return "gear-gimbal";
+  if (has("arri", "alexa", "red ", "komodo", "raptor", "blackmagic", "pocket 6k", "pyxis", "cinema camera", "fx3", "fx6", "c400", "c70", "c300")) return "gear-cinema";
+  if (has("handheld")) return "gear-handheld";
+  if (has("telephoto", "70-200", "100-400", "150-600", "200-600", "100-500", "70-180")) return "gear-lens-tele";
+  if (has("lens", "prime", "mm f", "sigma", "tamron")) return "gear-lens-prime";
+  if (has("canon", "sony", "nikon", "fujifilm", "fuji", "panasonic", "lumix", "leica", "hasselblad", "om system", "mirrorless", "camera")) return "gear-mirrorless";
+  if (has("softbox", "octabox")) return "gear-softbox";
+  if (has("ring light")) return "gear-ringlight";
+  if (has("tube")) return "gear-tubelight";
+  if (has("fresnel", "spot", "hmi")) return "gear-fresnel";
+  if (has("bounce", "reflector")) return "gear-bounce";
+  if (has("practical", "lamp")) return "gear-practical";
+  if (has("led", "panel", "cob", "aputure", "amaran", "godox", "nanlite", "forza", "light")) return "gear-led";
+  if (has("shotgun", "boom", "mkh")) return "gear-shotgun";
+  if (has("lavalier", "wireless", "dji mic", "rode wireless")) return "gear-wireless";
+  if (has("recorder", "zoom h", "mixer", "interface")) return "gear-recorder";
+  if (has("headphone")) return "gear-headphones";
+  if (has("podcast mic", "sm7", "nt1", "nt-usb", "condenser", "microphone", "mic")) return "gear-podcastmic";
+  if (has("dolly")) return "gear-dolly";
+  if (has("slider")) return "gear-slider";
+  if (has("crane", "jib")) return "gear-crane";
+  if (has("c-stand", "flag", "apple box", "stand", "grip")) return "gear-cstand";
+  if (has("tripod")) return "gear-tripod";
+  if (has("dog")) return "cast-dog";
+  if (has("crowd", "extra", "audience")) return "cast-crowd";
+  if (has("model", "fashion")) return "cast-model";
+  if (has("actor", "host", "guest", "presenter", "stand-in", "cast")) return "cast-actor";
+  if (has("green screen")) return "backdrop-green";
+  if (has("curtain")) return "backdrop-curtain";
+  if (has("neon sign", "neon wall")) return "backdrop-neonsign";
+  if (has("acoustic")) return "backdrop-acoustic";
+  if (has("backdrop", "seamless")) return "backdrop-seamless";
+  if (has("sofa", "armchair", "chair", "table", "desk")) return "set-sofa";
+  if (has("bed")) return "set-bedroom";
+  if (has("kitchen", "counter")) return "set-kitchen";
+  if (has("bookshelf", "shelf")) return "set-bookshelf";
+  if (has("plant")) return "set-plant";
+  if (has("tree")) return "set-tree";
+  if (has("car")) return "set-car";
+  if (has("stage")) return "tpl-stage";
+  if (has("road", "sidewalk", "street")) return "env-street";
+  if (has("phone")) return "prop-phone";
+  if (has("laptop")) return "prop-laptop";
+  if (has("mug", "coffee")) return "prop-mug";
+  if (has("book", "script")) return "prop-book";
+  if (has("bag", "mark", "note")) return "prop-laptop";
+  if (has("window", "door", "wall", "rug", "tv", "monitor")) return "env-room";
+  return kind === "camera" ? "gear-mirrorless" : kind === "light" ? "gear-led"
+    : kind === "mic" ? "gear-podcastmic" : kind === "cast" ? "cast-actor"
+    : kind === "backdrop" ? "backdrop-seamless" : kind === "grip" ? "gear-tripod"
+    : kind === "set" ? "set-sofa" : "gear-cinema";
+}
+const gearPhoto = (label: string, kind = ""): string => PHOTOS[gearPhotoKey(label, kind)] ?? PHOTOS["gear-cinema"]!;
+/** Real photo for a template card, by template name. */
+function templatePhoto(name: string): string {
+  const env = ENVIRONMENTS_LITE.find((e) => e.template === name);
+  if (env) return PHOTOS[ENV_PHOTO[env.id]!]!;
+  const t = name.toLowerCase();
+  if (t.includes("podcast")) return PHOTOS["tpl-podcast"]!;
+  if (t.includes("product")) return PHOTOS["tpl-product"]!;
+  if (t.includes("fashion")) return PHOTOS["tpl-fashion"]!;
+  if (t.includes("portrait")) return PHOTOS["tpl-portrait"]!;
+  if (t.includes("stage")) return PHOTOS["tpl-stage"]!;
+  if (t.includes("street") || t.includes("exterior")) return PHOTOS["env-street"]!;
+  if (t.includes("living") || t.includes("interior")) return PHOTOS["env-room"]!;
+  if (t.includes("dialogue") || t.includes("two-shot")) return PHOTOS["look-window"]!;
+  return PHOTOS["hero-filmset"]!;
+}
+/* Environment ids/templates mirrored for templatePhoto (defined before
+   ENVIRONMENTS itself, which lives further down with the scene model). */
+const ENVIRONMENTS_LITE = [
+  { id: "studio", template: "Cinema — Studio Stage" },
+  { id: "forest", template: "Forest — Dawn Chase" },
+  { id: "street", template: "Street — Day Exterior" },
+  { id: "room", template: "Room — Window Dialogue" },
+  { id: "rooftop", template: "Rooftop — Golden Hour" },
+  { id: "beach", template: "Beach — Wide Establishing" },
+  { id: "desert", template: "Desert — Heat Haze" },
+  { id: "neon", template: "Night City — Neon Alley" },
+  { id: "rain", template: "Rainy Alley — Neo-Noir" },
+  { id: "cafe", template: "Cafe — Practicals & Window" },
+];
+/** Photo with an honest gradient fallback if the bundled file ever fails. */
+function PhotoImg({ src, alt, className, eager = false }:
+  { src: string; alt: string; className?: string; eager?: boolean }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <span aria-hidden className={className ?? "block h-full w-full"}
+    style={{ background: "linear-gradient(135deg,#2a1450,#b83a6e 55%,#ff9a3c)" }} />;
+  return <img src={src} alt={alt} loading={eager ? "eager" : "lazy"} decoding="async"
+    draggable={false} onError={() => setFailed(true)}
+    className={className ?? "block h-full w-full object-cover"} />;
+}
+
 
 /* ---- Login + roles (local-prototype auth) ----
    Accounts and sessions live in this Space's database; passwords are
@@ -279,7 +545,7 @@ const ENV_ART: Record<string, { sky: [string, string, string]; sun: string; sunX
   rain: { sky: ["#101c33", "#24405e", "#3d6184"], sun: "#f5b95e", sunXY: [86, 74, 15], far: "#1c2c44", near: "#0c1424", ground: ["#2a3648", "#101826"] },
   cafe: { sky: ["#f6cf92", "#fbe3ba", "#fff3d6"], sun: "#ffb340", sunXY: [200, 60, 20], far: "#9a6a44", near: "#4a2c18", ground: ["#7d4a28", "#4a2c18"] },
 };
-function EnvArt({ id, className }: { id: string; className?: string }) {
+function EnvArtPainted({ id, className }: { id: string; className?: string }) {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
   const a = ENV_ART[id] ?? ENV_ART.rooftop!;
   const [sx, sy, sr] = a.sunXY;
@@ -451,15 +717,23 @@ function EnvArt({ id, className }: { id: string; className?: string }) {
     </svg>
   );
 }
-/** Hero backdrop: golden-hour skyline, light cones, filmstrip base. */
+/** Environment visual: real location photo, painted art as fallback. */
+function EnvArt({ id, className }: { id: string; className?: string }) {
+  const src = PHOTOS[ENV_PHOTO[id] ?? ""];
+  if (!src) return <EnvArtPainted id={id} className={className} />;
+  return <PhotoImg src={src} alt={`Real photo of the ${id.replace(/-/g, " ")} location`}
+    className={className ?? "block h-full w-full object-cover"} />;
+}
+/** Hero backdrop: real film-set photo under cinematic overlays + light cones. */
 function HeroScene() {
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
-      <div className="absolute inset-0 opacity-90">
-        <EnvArt id="rooftop" className="block h-full w-full" />
+      <div className="absolute inset-0">
+        <PhotoImg src={PHOTOS["hero-filmset"]!} alt="Real film set — cinema camera and crew at work" eager
+          className="block h-full w-full object-cover" />
       </div>
-      <div className="absolute inset-0 bg-gradient-to-r from-[#170f24]/92 via-[#2a1430]/78 to-[#451b2e]/35" />
-      <div className="absolute inset-0 bg-gradient-to-t from-[#170f24]/85 via-transparent to-[#170f24]/30" />
+      <div className="absolute inset-0 bg-gradient-to-r from-[#170f24]/88 via-[#2a1430]/55 to-[#451b2e]/18" />
+      <div className="absolute inset-0 bg-gradient-to-t from-[#170f24]/70 via-transparent to-[#170f24]/18" />
       <svg viewBox="0 0 1200 600" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 h-full w-full">
         <polygon points="90,40 430,600 640,600" fill="#ffb340" opacity="0.13" />
         <polygon points="1120,30 700,600 900,600" fill="#2dd4bf" opacity="0.11" />
@@ -1058,6 +1332,8 @@ const lensFocusType = (l: LensDef) => l.types.includes("cinema") ? "Manual focus
 interface GearOption {
   id: string; label: string; secondary: string;
   badge?: string; badgeTone?: "native" | "adapter"; searchText: string;
+  /** Real category photo (not necessarily the exact model). */
+  photo?: string;
 }
 interface GearGroup { heading: string; options: GearOption[] }
 const focalRange = (l: LensDef) => (l.minF === l.maxF ? `${l.minF}mm prime` : `${l.minF}–${l.maxF}mm`);
@@ -1069,6 +1345,7 @@ function bodyGroups(): GearGroup[] {
       options: BODIES.filter((b) => b.brand === brand).map((b) => ({
         id: b.id, label: b.name,
         secondary: `${b.sensor} · ${b.mount} · ${fmtINR(b.rent)}/day`,
+        photo: gearPhoto(b.name, "camera"),
         searchText: `${b.name} ${b.brand} ${b.mount} ${b.sensor} ${b.note}`.toLowerCase(),
       })),
     }))
@@ -1097,6 +1374,7 @@ function lensGroups(body: BodyDef): GearGroup[] {
           id: l.id, label: l.name,
           secondary: `${focalRange(l)} · f/${l.maxAp} · ${l.mounts.join(" / ")} · ${l.types.join(" · ")}`
             + (l.rent > 0 ? ` · ${fmtINR(l.rent)}/day` : " · included"),
+          photo: gearPhoto(l.types.includes("telephoto") ? "telephoto lens" : "prime lens", "camera"),
           badge: fit === "native" ? "Native" : "Adapter",
           badgeTone: fit,
           searchText: `${l.name} ${l.short} ${l.brand} ${l.mounts.join(" ")} ${l.types.join(" ")} `
@@ -1113,6 +1391,7 @@ function lightGroups(): GearGroup[] {
     options: LIGHTS.filter((l) => l.brand === brand).map((l) => ({
       id: l.id, label: l.name,
       secondary: `${l.watts}W · ${l.lux1m.toLocaleString("en-IN")} lux @1m bare · CRI ${l.cri} · ${l.cctMin === l.cctMax ? `${l.cctMin}K` : `${l.cctMin}–${l.cctMax}K`} · ${fmtINR(l.rent)}/day`,
+      photo: gearPhoto(l.name + " " + l.type, "light"),
       searchText: `${l.name} ${l.brand} ${l.type} ${l.watts}w lux cri`.toLowerCase(),
     })),
   }));
@@ -1124,6 +1403,7 @@ function micGroups(): GearGroup[] {
     options: MICS.filter((m) => m.brand === brand).map((m) => ({
       id: m.id, label: m.name,
       secondary: `${patternLabel(m.pattern)} · ${m.freq} · ${m.connector} · ${fmtINR(m.rent)}/day`,
+      photo: gearPhoto(m.name + " " + m.type, "mic"),
       searchText: `${m.name} ${m.brand} ${m.type} ${m.pattern} ${m.connector}`.toLowerCase(),
     })),
   }));
@@ -1134,6 +1414,8 @@ function GearDropdown(props: {
   groups: GearGroup[]; selectedId: string; onSelect: (id: string) => void;
   searchLabel: string; searchPlaceholder: string; emptyText: string;
   footer?: string; disabled?: boolean; compact?: boolean;
+  /** Real category photo shown on the trigger. */
+  triggerPhoto?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -1209,6 +1491,10 @@ function GearDropdown(props: {
         title={props.triggerLabel}
         className={`flex w-full items-center gap-2 rounded-[4px] border bg-[var(--surface)] text-left transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-50 ${open ? "border-[var(--accent-bright)] ring-[3px] ring-[color-mix(in_srgb,var(--accent-bright)_18%,transparent)]" : "border-[var(--border)] hover:border-[var(--border-strong)]"} ${props.compact ? "px-3 py-2" : "px-3.5 py-2.5"}`}
         onClick={() => (open ? close() : openPanel())}>
+        {props.triggerPhoto && (
+          <span aria-hidden className="block h-10 w-14 shrink-0 overflow-hidden rounded-[4px] ring-1 ring-black/15">
+            <PhotoImg src={props.triggerPhoto} alt="" className="block h-full w-full object-cover" />
+          </span>)}
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
             <span className={`min-w-0 font-semibold leading-snug ${props.compact ? "text-[12.5px] [overflow-wrap:anywhere]" : "truncate text-[13.5px]"}`}>
@@ -1266,7 +1552,12 @@ function GearDropdown(props: {
                       title={`${o.label} — ${o.secondary}`}
                       onClick={() => pick(o.id)}
                       className={`mx-1.5 flex w-[calc(100%-0.75rem)] items-center gap-2 rounded-[4px] px-3 py-2 text-left transition-colors ${isSel ? "bg-[var(--accent-soft)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_35%,transparent)]" : "hover:bg-[var(--surface2)]"}`}>
-                      <span aria-hidden className={`grid h-5 w-5 shrink-0 place-items-center rounded-[3px] text-[11px] font-bold ${isSel ? "bg-[var(--accent)] text-white" : "invisible"}`}>✓</span>
+                      {o.photo
+                        ? <span aria-hidden className="relative block h-10 w-14 shrink-0 overflow-hidden rounded-[4px] ring-1 ring-black/15">
+                            <PhotoImg src={o.photo} alt="" className="block h-full w-full object-cover" />
+                            {isSel && <span className="absolute right-0.5 top-0.5 grid h-4 w-4 place-items-center rounded-full bg-[var(--accent)] text-[10px] font-bold text-white">✓</span>}
+                          </span>
+                        : <span aria-hidden className={`grid h-5 w-5 shrink-0 place-items-center rounded-[3px] text-[11px] font-bold ${isSel ? "bg-[var(--accent)] text-white" : "invisible"}`}>✓</span>}
                       <span className="min-w-0 flex-1">
                         <span className={`block text-[13px] leading-snug [overflow-wrap:anywhere] ${isSel ? "font-semibold" : "font-medium"}`}>{o.label}</span>
                         <span className="block text-[11px] leading-snug text-[var(--dim)] [overflow-wrap:anywhere]">{o.secondary}</span>
@@ -4657,6 +4948,9 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
     const parts: ReactNode[] = [];
     if (exterior) {
       parts.push(<rect key="sky" width={W} height={H} fill={`url(#vf-sky-${uid})`} />);
+      /* Real location photo blended under the simulated scene. */
+      parts.push(<image key="envphoto" href={PHOTOS[ENV_PHOTO[env.id]!]!} x="0" y="0"
+        width={W} height={H} preserveAspectRatio="xMidYMid slice" opacity={night ? 0.5 : 0.62} />);
       if (!night && scene.sunIntensity > 0) {
         const sunRel = angleDiff(scene.sunDir, cam.rot) * D2R;
         const sx = W / 2 + fPx * Math.tan(clampN(sunRel, -1.2, 1.2));
@@ -4732,6 +5026,8 @@ function Viewfinder({ cam, items, scene, dof, guides, exposure, grain = true, mo
         shade(floorCols[0], clampN(ambient + 0.18, 0.3, 1.1)), { stroke: "none" })}</g>);
     } else {
       parts.push(<rect key="bg" width={W} height={H} fill={shade(wallBase, 0.82)} />);
+      parts.push(<image key="envphoto" href={PHOTOS[ENV_PHOTO[env.id]!]!} x="0" y="0"
+        width={W} height={H} preserveAspectRatio="xMidYMid slice" opacity={0.34} />);
       const walls: { corners: [number, number, number][]; n: [number, number] }[] = [
         { corners: [[-room.l, -room.w, 0], [room.l, -room.w, 0], [room.l, -room.w, room.h], [-room.l, -room.w, room.h]], n: [0, 1] },
         { corners: [[room.l, room.w, 0], [-room.l, room.w, 0], [-room.l, room.w, room.h], [room.l, room.w, room.h]], n: [0, -1] },
@@ -5688,18 +5984,11 @@ function MiniPlan({ doc: d }: { doc: Doc }) {
     </svg>
   );
 }
-/** Realistic top-down thumbnail for a catalog entry. */
+/** Real-photo thumbnail for a catalog entry (gear category photo). */
 function CatalogThumb({ entry }: { entry: LibEntry }) {
-  const it = useMemo(() => mkItem(entry, 0, 0), [entry.label, entry.kind, entry.w, entry.h]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pad = 0.85;
-  const w = Math.max(entry.w, 1.9) + pad * 2, h = Math.max(entry.h, 1.9) + pad * 2;
-  return (
-    <svg viewBox={`${-w / 2} ${-h / 2} ${w} ${h}`} preserveAspectRatio="xMidYMid meet"
-      className="h-full w-full" aria-hidden="true">
-      <PlanDefs />
-      <ItemShapeMemo it={it} selected={false} showCones={false} />
-    </svg>
-  );
+  return <PhotoImg src={gearPhoto(entry.label, entry.kind)}
+    alt={`Representative real photo of ${entry.label} category gear (not necessarily the exact model)`}
+    className="block h-full w-full rounded-[3px] object-cover" />;
 }
 
 /* ================= Next Level — Future Scope demo =================
@@ -8937,7 +9226,29 @@ export function App() {
           { label: "Create account", go: () => goLogin("editor", "register") },
         ])}
       </div>
-      <div className="mt-10 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-white/15 pt-5 text-[12px] text-[#cbbd9d]">
+      <details className="mt-10 border-t border-white/15 pt-5">
+        <summary className="cursor-pointer text-[12.5px] font-bold text-[#ffd98a]">
+          Photo credits — real photography via Pexels (free Pexels License)
+        </summary>
+        <p className="mt-2 max-w-3xl text-[12px] leading-relaxed text-[#cbbd9d]">
+          Locations, gear, looks and templates use real photos downloaded from Pexels and bundled
+          with StudioSim. Gear images show the gear category (cinema camera, mirrorless body,
+          softbox, shotgun mic…) and may not be the exact named model. Tap a credit to open the
+          original photo page.
+        </p>
+        <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-[11.5px]">
+          {PHOTO_CREDITS.map((c) => (
+            <li key={c.key}>
+              <a href={`https://www.pexels.com/photo/${c.id}/`} target="_blank" rel="noreferrer"
+                aria-label={`Pexels photo credit for ${c.key.replace(/-/g, " ")}`}
+                className="text-[#e9dfc6] underline decoration-white/35 underline-offset-4 hover:text-[#ffd98a]">
+                {c.key.replace(/-/g, " ")} · Pexels #{c.id}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </details>
+      <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-white/15 pt-5 text-[12px] text-[#cbbd9d]">
         <p>© {new Date().getFullYear()} StudioSim · Dhyey V. Seta</p>
         <p>Software Engineering project · Unitedworld Institute of Technology, Karnavati University</p>
         <p className="ml-auto font-mono text-[11px] text-[#ffb340]">Plan the scene before you roll.</p>
@@ -8978,6 +9289,15 @@ export function App() {
         </p>
         <h1 className="font-display mt-5 max-w-3xl text-[44px] font-semibold leading-[1.03] sm:text-[62px]">{title}</h1>
         <p className="mt-5 max-w-2xl text-[15.5px] leading-relaxed text-[var(--dim)]">{lede}</p>
+        <figure className="relative mt-8 overflow-hidden rounded-[20px] shadow-[0_22px_48px_rgba(60,24,60,0.28)]">
+          <span className="block aspect-[16/6] sm:aspect-[16/5]">
+            <PhotoImg src={PHOTOS[num === "01" ? "about-set" : num === "02" ? "gear-cinema" : num === "03" ? "env-cafe" : "signin-neon"]!}
+              alt="Real film-set photography" eager className="block h-full w-full object-cover" />
+          </span>
+          <figcaption className="absolute bottom-3 right-3 rounded-full bg-black/50 px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[#ffd98a] backdrop-blur-sm">
+            Real set photography · Pexels
+          </figcaption>
+        </figure>
         {body}
         {siteFooter}
       </div>
@@ -9263,8 +9583,10 @@ export function App() {
         {/* Brand panel */}
         <aside className="ss-night-band relative overflow-hidden px-5 py-7 text-[#f3efe3] sm:px-10 lg:flex lg:flex-col lg:px-14 lg:py-12 [&>*]:relative [&>*]:z-10">
           <div aria-hidden className="pointer-events-none absolute inset-0 !z-0">
-            <div className="absolute inset-0 opacity-55"><EnvArt id="neon" className="block h-full w-full" /></div>
-            <div className="absolute inset-0 bg-gradient-to-t from-[#170f24] via-[#2a1430]/72 to-[#170f24]/45" />
+            <div className="absolute inset-0 opacity-90">
+              <PhotoImg src={PHOTOS["signin-neon"]!} alt="Real neon-lit night street portrait" eager className="block h-full w-full object-cover" />
+            </div>
+            <div className="absolute inset-0 bg-gradient-to-t from-[#170f24]/92 via-[#2a1430]/42 to-[#170f24]/22" />
           </div>
           <button type="button" aria-label="StudioSim — back to homepage" onClick={() => setScreen("home")}
             className="flex items-center gap-2.5 text-left">
@@ -9761,16 +10083,15 @@ export function App() {
               ? "border-[#e86a10] ring-2 ring-[#e86a10]/60"
               : "border-[var(--border)] hover:border-[var(--accent-bright)]"}`}
             onClick={() => applyLook(look)}>
-            <span aria-hidden className="relative block h-[72px] overflow-hidden"
-              style={{ background: `linear-gradient(135deg, ${look.tint} 0%, ${["#22d3ee", "#ffb340", "#93c5fd", "#f59e0b", "#fde68a", "#ec4899", "#d97706", "#166534", "#fb7185", "#84cc16"][li]} 135%)` }}>
+            <span aria-hidden className="relative block h-[84px] overflow-hidden">
+              <PhotoImg src={PHOTOS[LOOK_PHOTO[look.id]!]!} alt={`Real film-still style photo — ${look.name} look`} className="block h-full w-full object-cover" />
+              <span className="absolute inset-0" style={{ background: `linear-gradient(135deg, ${look.tint}44, transparent 65%)` }} />
               <span className="absolute inset-x-0 top-0 h-[9px] bg-black/90" />
               <span className="absolute inset-x-0 bottom-0 h-[9px] bg-black/90" />
               {look.lights.map((ll, i) => (
                 <span key={i} className="absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#fff3cf] shadow-[0_0_8px_3px_rgba(255,233,176,0.55)]"
                   style={{ left: `${50 + ll.dx * 4.2}%`, top: `${52 + ll.dy * 4.2}%` }} />
               ))}
-              <span className="absolute left-1/2 top-[38%] h-5 w-5 -translate-x-1/2 rounded-full bg-[#171310]/85" />
-              <span className="absolute bottom-0 left-1/2 h-6 w-10 -translate-x-1/2 rounded-t-full bg-[#171310]/85" />
               <span className="absolute bottom-[13px] right-1 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[10px] font-bold text-[#ffd98a]">
                 {look.lights.length} lights
               </span>
@@ -10189,8 +10510,12 @@ export function App() {
                    ["clipboard", "Shot list & call sheet", "Plan coverage shot by shot, then export the shot list, storyboard, call sheet PDF and equipment budget for the crew."],
                    ["mic", "Podcast mode", "Mic pickup patterns, gain and RT60 echo scoring for solo and two-guest podcast sets, with acoustic treatment guidance."],
                    ["share", "Share & review", "Send a revocable share code. Reviewers open the set read-only, comment and approve — Owners keep full control."]] as const).map(([icon, title, desc], fi) => (
-                  <article key={title} className="card-lift overflow-hidden rounded-[18px] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[0_8px_22px_rgba(120,64,10,0.08)] hover:border-[var(--border-strong)]">
-                    <span aria-hidden className={`-mx-6 -mt-6 mb-5 block h-1.5 bg-gradient-to-r ${["from-[#14b8a6] to-[#0e7c86]", "from-[#f59e0b] to-[#e86a10]", "from-[#ec4899] to-[#c2185b]", "from-[#6d28d9] to-[#2a1450]", "from-[#0ea5e9] to-[#2563eb]", "from-[#e84393] to-[#f59e0b]"][fi]}`} />
+                  <article key={title} className="card-lift group overflow-hidden rounded-[18px] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[0_8px_22px_rgba(120,64,10,0.08)] hover:border-[var(--border-strong)]">
+                    <span aria-hidden className="relative -mx-6 -mt-6 mb-5 block h-36 overflow-hidden">
+                      <PhotoImg src={PHOTOS[["hero-filmset", "gear-softbox", "gear-cinema", "prop-book", "tpl-podcast", "look-neon"][fi]!]!} alt=""
+                        className="block h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.06]" />
+                      <span className={`absolute inset-x-0 bottom-0 h-1.5 bg-gradient-to-r ${["from-[#14b8a6] to-[#0e7c86]", "from-[#f59e0b] to-[#e86a10]", "from-[#ec4899] to-[#c2185b]", "from-[#6d28d9] to-[#2a1450]", "from-[#0ea5e9] to-[#2563eb]", "from-[#e84393] to-[#f59e0b]"][fi]}`} />
+                    </span>
                     <span className={`grid h-12 w-12 place-items-center rounded-[13px] text-white shadow-[0_10px_20px_rgba(60,24,60,0.25)] ${["bg-gradient-to-br from-[#14b8a6] to-[#0b5e52]", "bg-gradient-to-br from-[#ffb340] to-[#e86a10]", "bg-gradient-to-br from-[#ec4899] to-[#9d174d]", "bg-gradient-to-br from-[#8b5cf6] to-[#4c1d95]", "bg-gradient-to-br from-[#38bdf8] to-[#1d4ed8]", "bg-gradient-to-br from-[#f59e0b] to-[#c2185b]"][fi]}`}>
                       <IconMemo name={icon} size={23} strokeWidth={1.7} /></span>
                     <h3 className="font-display mt-4 text-[21px] font-semibold">{title}</h3>
@@ -10237,12 +10562,14 @@ export function App() {
               <div className="mt-4 grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-5" role="group" aria-label="Cinematic looks">
                 {CINE_LOOKS.map((look, li) => (
                   <article key={look.id} className="card-lift group overflow-hidden rounded-[14px] bg-[#120a18] shadow-[0_12px_26px_rgba(30,10,40,0.28)]">
-                    <span aria-hidden className="relative block h-[74px] overflow-hidden"
-                      style={{ background: `linear-gradient(135deg, ${look.tint} 0%, ${["#22d3ee", "#ffb340", "#93c5fd", "#f59e0b", "#fde68a", "#ec4899", "#d97706", "#166534", "#fb7185", "#84cc16"][li]} 130%)` }}>
-                      <span className="absolute inset-x-0 top-0 h-[13px] bg-black" />
-                      <span className="absolute inset-x-0 bottom-0 h-[13px] bg-black" />
-                      <span className="absolute left-1/2 top-1/2 h-9 w-9 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/25 blur-[6px]" />
-                      <span className="absolute bottom-[16px] right-2 font-mono text-[8.5px] font-bold tracking-[0.14em] text-white/85">2.39:1</span>
+                    <span aria-hidden className="relative block h-[96px] overflow-hidden">
+                      <span className="absolute inset-0 transition-transform duration-500 group-hover:scale-[1.07]">
+                        <PhotoImg src={PHOTOS[LOOK_PHOTO[look.id]!]!} alt={`Real film-still style photo — ${look.name} look`} className="block h-full w-full object-cover" />
+                      </span>
+                      <span className="absolute inset-0" style={{ background: `linear-gradient(135deg, ${look.tint}55, transparent 60%)` }} />
+                      <span className="absolute inset-x-0 top-0 h-[11px] bg-black" />
+                      <span className="absolute inset-x-0 bottom-0 h-[11px] bg-black" />
+                      <span className="absolute bottom-[14px] right-2 font-mono text-[8.5px] font-bold tracking-[0.14em] text-white/90">2.39:1</span>
                     </span>
                     <span className="block px-3.5 py-3">
                       <span className="font-display block text-[16px] font-semibold leading-tight text-[#fff7e8]">{look.name}</span>
@@ -10514,8 +10841,15 @@ export function App() {
                     style={{ animationDelay: `${Math.min(i, 8) * 50}ms` }}
                     onClick={() => { loadDoc(templateDoc(t.name), null); flash(`${t.name} loaded — drag anything to make it yours.`); }}>
                     <span className="ss-filmstrip block" aria-hidden />
-                    <span className="block aspect-[16/10] overflow-hidden bg-[#f3ead6]">
-                      <MiniPlanMemo doc={t.doc} />
+                    <span className="relative block aspect-[16/9] overflow-hidden bg-[#2a1450]">
+                      <span className="absolute inset-0 transition-transform duration-500 group-hover:scale-[1.06]">
+                        <PhotoImg src={templatePhoto(t.name)} alt={`Real location photo for the ${t.name} template`} className="block h-full w-full object-cover" />
+                      </span>
+                      <span className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/60 to-transparent" />
+                      <span className="absolute bottom-2 right-2 block h-14 w-24 overflow-hidden rounded-[6px] bg-[#f3ead6] shadow-[0_10px_24px_rgba(0,0,0,0.45)] ring-2 ring-white/85">
+                        <MiniPlanMemo doc={t.doc} />
+                      </span>
+                      <span className="absolute bottom-2.5 left-3 font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] text-[#ffd98a]">Ready-blocked set</span>
                     </span>
                     <span className="block px-2 py-3">
                       <span className="flex items-baseline gap-2.5">
@@ -10639,6 +10973,10 @@ export function App() {
 
             {/* Final CTA */}
             <section aria-label="Get started with StudioSim" className="ss-night-band relative mt-20 overflow-hidden rounded-[28px] px-6 py-14 text-center text-[#f3efe3] shadow-[0_30px_70px_rgba(60,24,60,0.38)] sm:px-12">
+              <span aria-hidden className="pointer-events-none absolute inset-0">
+                <PhotoImg src={PHOTOS["env-rooftop"]!} alt="" className="block h-full w-full object-cover opacity-45" />
+                <span className="absolute inset-0 bg-gradient-to-t from-[#170f24]/90 via-[#2a1430]/55 to-[#170f24]/70" />
+              </span>
               <p className="flex items-center justify-center gap-2.5">
                 <LogoMark size={34} />
                 <span className="font-display text-[22px] font-semibold text-[#fff7e8]">StudioSim</span>
@@ -10960,6 +11298,7 @@ export function App() {
                       <div className="pt-4">
                         <div className={`${panelTitle} px-1.5 pb-2`}>Add by camera body</div>
                         <GearDropdown ariaLabel="Add a camera by body"
+                          triggerPhoto={PHOTOS["gear-mirrorless"]}
                           triggerLabel="Choose a body…"
                           triggerSecondary="Grouped by brand · search inside"
                           groups={bodyGroups()} selectedId=""
@@ -11658,6 +11997,16 @@ export function App() {
             <div className="p-3.5">
               {rightTab === "details" && (selected ? (
                 <div>
+                  <figure className="relative mb-3 overflow-hidden rounded-[10px] ring-1 ring-black/15">
+                    <span className="block aspect-[16/8]">
+                      <PhotoImg src={gearPhoto(selected.label, selected.kind)}
+                        alt={`Real ${selected.kind} category photo for ${selected.label} (representative gear, not necessarily the exact model)`}
+                        className="block h-full w-full object-cover" />
+                    </span>
+                    <figcaption className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-3 pb-2 pt-8 text-[10.5px] font-semibold text-white/90">
+                      Representative real gear photo · Pexels
+                    </figcaption>
+                  </figure>
                   <h2 className="font-display text-[21px] tracking-[0.03em]">{selected.label}</h2>
                   <p className="mb-3.5 mt-0.5 inline-flex rounded-[3px] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent)]">{selected.kind}</p>
                   <div className="grid grid-cols-2 gap-2.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5 text-[12.5px] font-medium">
@@ -11706,6 +12055,7 @@ export function App() {
                       <div className={`${panelTitle} mt-3 !text-[var(--dim)]`}>Camera body</div>
                       <div className="mt-1">
                         <GearDropdown ariaLabel="Camera body model"
+                          triggerPhoto={gearPhoto(body.name, "camera")}
                           triggerLabel={body.name}
                           triggerSecondary={`${body.sensor} · ${body.mount} mount`}
                           groups={bodyGroups()} selectedId={body.id}
@@ -11725,6 +12075,7 @@ export function App() {
                       <div className={`${panelTitle} mt-4 !text-[var(--dim)]`}>Lens · {compat.length} fit this body</div>
                       <div className="mt-1">
                         <GearDropdown ariaLabel="Lens"
+                          triggerPhoto={gearPhoto(lens.types.includes("telephoto") ? "telephoto lens" : "prime lens", "camera")}
                           triggerLabel={lens.name}
                           triggerSecondary={`${focalRange(lens)} · f/${lens.maxAp} · ${lens.mounts.join(" / ")} mount`}
                           triggerBadge={fit === "native" ? "Native" : "Adapter"}
@@ -11853,6 +12204,7 @@ export function App() {
                     <div className="mt-3.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5 text-[12.5px] font-medium">
                       <div className={`${panelTitle} mb-2`}>Light — real model</div>
                       <GearDropdown ariaLabel="Light model"
+                        triggerPhoto={gearPhoto(def.name + " " + def.type, "light")}
                         triggerLabel={def.name}
                         triggerSecondary={`${def.watts}W · ${def.lux1m.toLocaleString("en-IN")} lux @1m bare · CRI ${def.cri} / TLCI ${def.tlci}`}
                         groups={lightGroups()} selectedId={def.id}
@@ -12072,6 +12424,7 @@ export function App() {
                     <div className="mt-3.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3.5 text-[12.5px] font-medium">
                       <div className={`${panelTitle} mb-2`}>Microphone — real model</div>
                       <GearDropdown ariaLabel="Microphone model"
+                        triggerPhoto={gearPhoto(def.name + " " + def.type, "mic")}
                         triggerLabel={def.name}
                         triggerSecondary={`${patternLabel(selected.pattern)} · ${def.freq} · ${def.connector}`}
                         groups={micGroups()} selectedId={def.id}
@@ -12770,14 +13123,15 @@ export function App() {
                 <div className="grid gap-2 sm:grid-cols-2">
                   {TEMPLATES.map((t, i) => (
                     <button key={t.name} type="button"
-                      className="card-lift group rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5 text-left hover:border-[var(--accent-bright)]"
+                      className="card-lift group overflow-hidden rounded-[8px] border border-[var(--border)] bg-[var(--surface)] text-left hover:border-[var(--accent-bright)]"
                       onClick={() => { loadDoc(templateDoc(t.name), null); flash(`${t.name} loaded.`); }}>
-                      <span className="flex items-center gap-2">
-                        <span aria-hidden className="grid h-7 w-7 shrink-0 place-items-center rounded-[3px] bg-[var(--accent-soft)] font-mono text-[11px] font-bold text-[var(--accent)] ring-1 ring-[color-mix(in_srgb,var(--accent-bright)_30%,transparent)]">
+                      <span aria-hidden className="relative block h-24 overflow-hidden">
+                        <PhotoImg src={templatePhoto(t.name)} alt={`Real location photo for the ${t.name} template`} className="block h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.06]" />
+                        <span className="absolute left-2 top-2 grid h-7 w-7 place-items-center rounded-[3px] bg-black/55 font-mono text-[11px] font-bold text-[#ffd98a] backdrop-blur-sm">
                           {String(i + 1).padStart(2, "0")}</span>
-                        <span className="text-[14.5px] font-bold leading-tight">{t.name}</span>
                       </span>
-                      <span className="mt-1.5 block text-[12.5px] leading-snug text-[var(--dim)]">{t.desc}</span>
+                      <span className="block px-4 pt-3 text-[14.5px] font-bold leading-tight">{t.name}</span>
+                      <span className="block px-4 pb-3.5 pt-1.5 text-[12.5px] leading-snug text-[var(--dim)]">{t.desc}</span>
                     </button>
                   ))}
                 </div>
@@ -12905,6 +13259,7 @@ export function App() {
                           <span className="font-display text-[15px] tracking-[0.03em]">{s.name}</span>
                           <div className="mt-1.5 space-y-1.5">
                             <GearDropdown compact ariaLabel={`Camera body for ${s.name}`}
+                              triggerPhoto={gearPhoto(bodyById(cam.bodyId).name, "camera")}
                               triggerLabel={bodyById(cam.bodyId).name}
                               triggerSecondary={`${bodyById(cam.bodyId).sensor} · ${bodyById(cam.bodyId).mount} mount`}
                               groups={bodyGroups()} selectedId={cam.bodyId}
@@ -12915,6 +13270,7 @@ export function App() {
                               footer={`${BODIES.length} bodies, grouped by brand.`}
                               disabled={!canEdit} />
                             <GearDropdown compact ariaLabel={`Lens for ${s.name}`}
+                              triggerPhoto={gearPhoto(lensById(cam.lensId).types.includes("telephoto") ? "telephoto lens" : "prime lens", "camera")}
                               triggerLabel={lensById(cam.lensId).name}
                               triggerSecondary={`${focalRange(lensById(cam.lensId))} · f/${lensById(cam.lensId).maxAp} · ${lensById(cam.lensId).mounts.join(" / ")} mount`}
                               triggerBadge={lensFit(bodyById(cam.bodyId), lensById(cam.lensId)) === "adapter" ? "Adapter" : "Native"}
@@ -13005,6 +13361,9 @@ export function App() {
                 <div className="max-h-[42vh] space-y-1.5 overflow-y-auto overscroll-contain">
                   {equipRows.map((row) => (
                     <div key={row.key} className="flex flex-wrap items-center gap-2 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+                      <span aria-hidden className="block h-9 w-12 shrink-0 overflow-hidden rounded-[4px] ring-1 ring-black/10">
+                        <PhotoImg src={gearPhoto(row.name)} alt="" className="block h-full w-full object-cover" />
+                      </span>
                       <span className="min-w-32 flex-1 font-medium">{row.name}</span>
                       <select aria-label={`Buy or rent ${row.name}`} value={row.ownRent}
                         onChange={(e) => row.set({ [row.fields[0]]: e.target.value })}>
@@ -13566,7 +13925,14 @@ export function App() {
                 const lens = lensById(cfg.lensId);
                 const focal = Math.min(lens.maxF, Math.max(lens.minF, cfg.focal));
                 return (
-                  <div className="border border-[var(--border-strong)] bg-[var(--surface)] p-4">
+                  <div className="overflow-hidden border border-[var(--border-strong)] bg-[var(--surface)]">
+                    <span aria-hidden className="relative block h-32">
+                      <PhotoImg src={gearPhoto(body.name, "camera")} alt="" className="block h-full w-full object-cover" />
+                      <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-4 pb-2 pt-10 text-[11px] font-semibold text-white/90">
+                        Representative {body.brand} category photo · Pexels
+                      </span>
+                    </span>
+                    <div className="p-4">
                     <p className="ss-kicker text-[var(--accent)]">Combo {tag}</p>
                     <label className="mt-3 block text-[12px] font-bold text-[var(--dim)]">Camera body
                       <select aria-label={`Compare combo ${tag} camera body`} className="mt-1 w-full" value={cfg.bodyId}
@@ -13604,6 +13970,7 @@ export function App() {
                         onClick={() => { attachBody(vfCam, cfg.bodyId); attachLens(vfCam, cfg.lensId); setModal(null); setScreen("editor"); }}>
                         Attach to {vfCam.label} →</button>
                     )}
+                    </div>
                   </div>
                 );
               };
